@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -70,6 +71,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -96,19 +100,26 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.filmemeu.app.data.ClassificacaoIndicativa
 import com.filmemeu.app.data.Fontes
 import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.Marca
 import com.filmemeu.app.data.Progresso
 import com.filmemeu.app.data.Tipo
+import com.filmemeu.app.data.Tmdb
 import com.filmemeu.app.net.Http
 import com.filmemeu.app.ui.Cor
+import com.filmemeu.app.ui.LogoDoTitulo
 import com.filmemeu.app.ui.Rodinha
 import com.filmemeu.app.ui.Vao
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -125,15 +136,17 @@ class PlayerActivity : ComponentActivity() {
     private const val REFERER = "referer"
     private const val TITULO = "titulo"
     private const val CARTAZ = "cartaz"
+    private const val FUNDO = "fundo"
     private const val TIPO = "tipo"
     private const val ID = "id"
     private const val TEMPORADA = "temporada"
     private const val EPISODIO = "episodio"
     private const val POSICAO = "posicao"
+    private const val INICIAR_DO_INICIO = "iniciar_do_inicio"
 
     fun abrir(
       ctx: Context,
-      url: String,
+      url: String?,
       referer: String?,
       titulo: String,
       cartaz: String?,
@@ -141,18 +154,22 @@ class PlayerActivity : ComponentActivity() {
       id: Int,
       temporada: Int,
       episodio: Int,
-      posicao: Long
+      posicao: Long,
+      fundo: String? = null,
+      iniciarDoInicio: Boolean = false
     ) {
       val i = Intent(ctx, PlayerActivity::class.java)
-      i.putExtra(URL, url)
+      if (!url.isNullOrBlank()) i.putExtra(URL, url)
       i.putExtra(REFERER, referer)
       i.putExtra(TITULO, titulo)
       i.putExtra(CARTAZ, cartaz)
+      if (!fundo.isNullOrBlank()) i.putExtra(FUNDO, fundo)
       i.putExtra(TIPO, tipo.chave)
       i.putExtra(ID, id)
       i.putExtra(TEMPORADA, temporada)
       i.putExtra(EPISODIO, episodio)
       i.putExtra(POSICAO, posicao)
+      i.putExtra(INICIAR_DO_INICIO, iniciarDoInicio)
       ctx.startActivity(i)
     }
   }
@@ -166,18 +183,37 @@ class PlayerActivity : ComponentActivity() {
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     ativarTelaCheiaImersiva()
 
-    val url = intent.getStringExtra(URL) ?: run { finish(); return }
+    val url = intent.getStringExtra(URL)
     val referer = intent.getStringExtra(REFERER)
     val titulo = intent.getStringExtra(TITULO) ?: ""
     val cartaz = intent.getStringExtra(CARTAZ)
+    val fundo = intent.getStringExtra(FUNDO)
     val tipo = Tipo.de(intent.getStringExtra(TIPO))
     val id = intent.getIntExtra(ID, 0)
     val temporada = intent.getIntExtra(TEMPORADA, 1)
     val episodio = intent.getIntExtra(EPISODIO, 1)
     val posicao = intent.getLongExtra(POSICAO, 0L)
+    val iniciarDoInicio = intent.getBooleanExtra(INICIAR_DO_INICIO, false)
+
+    if (url.isNullOrBlank() && id <= 0) {
+      finish()
+      return
+    }
 
     setContent {
-      Palco(url, referer, titulo, cartaz, tipo, id, temporada, episodio, posicao) { finish() }
+      Palco(
+        url = url,
+        referer = referer,
+        titulo = titulo,
+        cartaz = cartaz,
+        fundo = fundo,
+        tipo = tipo,
+        id = id,
+        temporada = temporada,
+        episodio = episodio,
+        posicao = posicao,
+        iniciarDoInicio = iniciarDoInicio
+      ) { finish() }
     }
   }
 
@@ -211,41 +247,56 @@ class PlayerActivity : ComponentActivity() {
 @OptIn(UnstableApi::class)
 @Composable
 private fun Palco(
-  url: String,
+  url: String?,
   referer: String?,
   titulo: String,
   cartaz: String?,
+  fundo: String?,
   tipo: Tipo,
   id: Int,
   temporada: Int,
   episodio: Int,
   posicao: Long,
+  iniciarDoInicio: Boolean,
   aoSair: () -> Unit
 ) {
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
 
-  var urlAtual by remember { mutableStateOf(url) }
+  var urlAtual by remember { mutableStateOf(url ?: "") }
   var refererAtual by remember { mutableStateOf(referer) }
   var tentativa by remember { mutableStateOf(0) }
   var tentouRenovar by remember { mutableStateOf(false) }
+  var jaSaiuPorFalha by remember { mutableStateOf(false) }
   val refererRef = remember { AtomicReference(referer) }
 
+  // Estado protegido do ponto de retomada para impedir que o polling zere a posicao durante o carregamento.
+  var alvoRetomada by remember { mutableStateOf(if (iniciarDoInicio) 0L else posicao.coerceAtLeast(0L)) }
+  var seekInicialPendente by remember { mutableStateOf(!iniciarDoInicio && posicao > 0L) }
+  var jaComecouReproduzir by remember { mutableStateOf(false) }
+
   var tocando by remember { mutableStateOf(true) }
-  var onde by remember { mutableStateOf(posicao) }
+  var onde by remember { mutableStateOf(if (iniciarDoInicio) 0L else posicao.coerceAtLeast(0L)) }
   var quanto by remember { mutableStateOf(0L) }
   var guardado by remember { mutableStateOf(0L) }
   var qualidade by remember { mutableStateOf("") }
   var expandirTela by remember { mutableStateOf(false) }
   var avisoPulo by remember { mutableStateOf<String?>(null) }
 
+  var classificacao by remember { mutableStateOf<ClassificacaoIndicativa?>(null) }
+  var logoTituloUrl by remember { mutableStateOf<String?>(null) }
+  var nomeEpisodio by remember { mutableStateOf<String?>(null) }
+  var mostrarClassificacao by remember { mutableStateOf(false) }
+  var jaExibiuClassificacao by remember { mutableStateOf(false) }
+
   var procurandoProximo by remember { mutableStateOf(false) }
   val escopo = rememberCoroutineScope()
   var carregando by remember { mutableStateOf(true) }
   var falha by remember { mutableStateOf<String?>(null) }
-  var quieto by remember { mutableStateOf(false) }
+  var quieto by remember { mutableStateOf(true) }
   var abertura by remember { mutableStateOf(true) }
-  var ultimoToque by remember { mutableStateOf(System.currentTimeMillis()) }
+  var videoPronto by remember { mutableStateOf(false) }
+  var ultimoToque by remember { mutableStateOf(0L) }
 
   val player = remember {
     val fabricaHttp = OkHttpDataSource.Factory(Http.cliente) {
@@ -281,17 +332,58 @@ private fun Palco(
   fun prepararNoPlayer(endereco: String, ehHls: Boolean, posInicial: Long) {
     val b = MediaItem.Builder().setUri(endereco)
     if (ehHls) b.setMimeType(MimeTypes.APPLICATION_M3U8)
+    val posSegura = posInicial.coerceAtLeast(0L)
+    alvoRetomada = posSegura
+    seekInicialPendente = posSegura > 0L
+    onde = posSegura
+    jaComecouReproduzir = false
+    videoPronto = false
     player.stop()
-    player.setMediaItem(b.build())
-    if (posInicial > 0) player.seekTo(posInicial)
-    player.playWhenReady = true
+    val mediaItem = b.build()
+    if (posSegura > 0L) {
+      player.setMediaItem(mediaItem, posSegura)
+    } else {
+      player.setMediaItem(mediaItem)
+    }
+    // Enquanto a vinheta MovFlix -> M roda, pre-carrega o filme e inicia no zoom do M.
+    player.playWhenReady = !abertura
     player.prepare()
   }
 
-  // Pausa ao ir para segundo plano.
+  fun salvarProgressoAtual(posicaoForcada: Long? = null) {
+    if (posicaoForcada == null && (!jaComecouReproduzir || seekInicialPendente)) return
+    val p = (posicaoForcada ?: player.currentPosition).coerceAtLeast(0L)
+    val d = player.duration.takeIf { it > 0L } ?: quanto
+    if (d <= 0L || id <= 0 || p < 1_000L) return
+    val terminou = (p.toFloat() / d.toFloat()) >= 0.90f
+    val marca = Marca(
+      tipo = tipo,
+      id = id,
+      titulo = titulo,
+      cartaz = cartaz,
+      temporada = temporada,
+      episodio = episodio,
+      posicao = p,
+      duracao = d,
+      quando = System.currentTimeMillis(),
+      fundo = fundo,
+      terminou = terminou
+    )
+    Guardados.marcar(ctx, marca)
+    val appCtx = ctx.applicationContext
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+      try {
+        Progresso.guardar(appCtx, marca, terminou = terminou)
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  // Pausa e salva progresso ao ir para segundo plano.
   DisposableEffect(lifecycleOwner) {
     val obs = LifecycleEventObserver { _, evento ->
       if (evento == Lifecycle.Event.ON_PAUSE) {
+        salvarProgressoAtual()
         player.pause()
       }
     }
@@ -301,57 +393,180 @@ private fun Palco(
     }
   }
 
-  LaunchedEffect(tentativa) {
-    carregando = true
-    falha = null
-    refererRef.set(refererAtual)
+  fun voltarPorIndisponivel() {
+    if (jaSaiuPorFalha) return
+    jaSaiuPorFalha = true
+    android.widget.Toast.makeText(
+      ctx,
+      "Nenhum servidor abriu este título agora.",
+      android.widget.Toast.LENGTH_SHORT
+    ).show()
+    aoSair()
+  }
 
-    val ver = Fontes.verificar(urlAtual, refererAtual)
-    if (ver is Fontes.ResultadoVerificacao.Valida) {
-      urlAtual = ver.urlFinal
-      prepararNoPlayer(ver.urlFinal, ver.ehHls, onde)
-      return@LaunchedEffect
-    }
-
-    val motivo = (ver as Fontes.ResultadoVerificacao.Invalida).motivo
-    if (!tentouRenovar && id > 0) {
-      tentouRenovar = true
-      Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
-      val nova = try {
-        Fontes.procurar(tipo, id, temporada, episodio, ignorarUrl = urlAtual)
-      } catch (_: Exception) {
-        null
-      }
-      if (nova != null) {
-        Guardados.guardarFonte(ctx, nova)
-        urlAtual = nova.url
-        refererAtual = nova.referer
-        refererRef.set(nova.referer)
-        val verNova = Fontes.verificar(nova.url, nova.referer)
-        if (verNova is Fontes.ResultadoVerificacao.Valida) {
-          urlAtual = verNova.urlFinal
-          prepararNoPlayer(verNova.urlFinal, verNova.ehHls, onde)
-          return@LaunchedEffect
+  // Busca classificacao indicativa, logo oficial PNG do TMDB e nome do episodio (se serie) em paralelo.
+  LaunchedEffect(id, tipo, temporada, episodio) {
+    if (id > 0) {
+      coroutineScope {
+        launch { classificacao = Tmdb.classificacao(tipo, id) }
+        launch { logoTituloUrl = Tmdb.logo(tipo, id) }
+        if (tipo.ehSerie) {
+          launch {
+            nomeEpisodio = runCatching {
+              Tmdb.episodios(id, temporada).firstOrNull { it.numero == episodio }?.nome
+            }.getOrNull()
+          }
         }
       }
     }
+  }
 
-    falha = "Nao deu para tocar este endereco ($motivo). " +
-      "O servidor pode ter recusado o pedido ou o link expirou."
-    carregando = false
-    abertura = false
+  // Exibe a classificacao indicativa no canto superior esquerdo por 6 segundos ao iniciar o video.
+  LaunchedEffect(abertura, videoPronto, classificacao) {
+    if (!abertura && videoPronto && classificacao != null && !jaExibiuClassificacao) {
+      jaExibiuClassificacao = true
+      delay(350)
+      mostrarClassificacao = true
+      delay(6000)
+      mostrarClassificacao = false
+    }
+  }
+
+  LaunchedEffect(tentativa) {
+    carregando = true
+    falha = null
+
+    coroutineScope {
+      // Sincroniza em paralelo o ponto mais recente salvo na nuvem para este titulo/perfil
+      // garantindo que qualquer dispositivo retome exatamente de onde parou.
+      val nuvemAsync = if (tentativa == 0 && !iniciarDoInicio && id > 0) {
+        async {
+          withTimeoutOrNull(2500L) {
+            Progresso.buscarTitulo(ctx, tipo, id)
+          }
+        }
+      } else {
+        null
+      }
+
+      suspend fun resolverPosicaoInicial(): Long {
+        if (iniciarDoInicio) return 0L
+        if (tentativa > 0 && alvoRetomada > 0L) return alvoRetomada
+
+        val localPos = if (id > 0) Guardados.posicaoDe(ctx, tipo, id, temporada, episodio) else 0L
+        val localQuando = if (id > 0) Guardados.quandoSalvo(ctx, tipo, id, temporada, episodio) else 0L
+        val remoto = nuvemAsync?.await()
+
+        val remotoServe = remoto != null &&
+          !remoto.terminou &&
+          remoto.posicao > 0L &&
+          (!tipo.ehSerie || (remoto.temporada == temporada && remoto.episodio == episodio))
+
+        return when {
+          remotoServe && (localPos <= 0L || remoto!!.quando >= localQuando) -> remoto!!.posicao
+          localPos > 0L -> localPos
+          alvoRetomada > 0L -> alvoRetomada
+          else -> 0L
+        }
+      }
+
+      // 1) Se ja veio uma URL (ou se existe fonte guardada), valida e toca imediatamente.
+      var candidataUrl = urlAtual
+      var candidataRef = refererAtual
+
+      if (candidataUrl.isBlank() && id > 0) {
+        val guardada = Guardados.fonte(ctx, tipo, id, temporada, episodio)
+        if (guardada != null) {
+          candidataUrl = guardada.url
+          candidataRef = guardada.referer
+        }
+      }
+
+      if (candidataUrl.isNotBlank()) {
+        refererRef.set(candidataRef)
+        val ver = Fontes.verificar(candidataUrl, candidataRef)
+        if (ver is Fontes.ResultadoVerificacao.Valida) {
+          urlAtual = ver.urlFinal
+          refererAtual = ver.referer
+          refererRef.set(ver.referer)
+          if (id > 0 && ver.urlFinal != candidataUrl) {
+            Guardados.guardarFonte(
+              ctx,
+              com.filmemeu.app.data.Fonte(tipo, id, temporada, episodio, ver.urlFinal, ver.referer)
+            )
+          }
+          val posRetomada = resolverPosicaoInicial()
+          prepararNoPlayer(ver.urlFinal, ver.ehHls, posRetomada)
+          return@coroutineScope
+        }
+        if (id > 0) Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
+      }
+
+      // 2) Busca em segundo plano por tras do player (sem travar a tela de informacoes).
+      if (!tentouRenovar && id > 0) {
+        tentouRenovar = true
+        val nova = try {
+          Fontes.procurar(
+            tipo,
+            id,
+            temporada,
+            episodio,
+            ignorarUrl = candidataUrl.ifBlank { null }
+          )
+        } catch (_: Exception) {
+          null
+        }
+        if (nova != null) {
+          urlAtual = nova.url
+          refererAtual = nova.referer
+          refererRef.set(nova.referer)
+          val verNova = Fontes.verificar(nova.url, nova.referer)
+          if (verNova is Fontes.ResultadoVerificacao.Valida) {
+            val salva = nova.copy(url = verNova.urlFinal, referer = verNova.referer)
+            Guardados.guardarFonte(ctx, salva)
+            urlAtual = salva.url
+            refererAtual = salva.referer
+            refererRef.set(salva.referer)
+            val posRetomada = resolverPosicaoInicial()
+            prepararNoPlayer(salva.url, verNova.ehHls, posRetomada)
+            return@coroutineScope
+          }
+        }
+      }
+
+      // 3) Se nao houver fonte disponivel, retorna automaticamente para a pagina de informacoes.
+      carregando = false
+      abertura = false
+      voltarPorIndisponivel()
+    }
   }
 
   DisposableEffect(Unit) {
     val ouvinte = object : Player.Listener {
       override fun onIsPlayingChanged(estaTocando: Boolean) {
         tocando = estaTocando
-        if (estaTocando) abertura = false
+        if (estaTocando) {
+          jaComecouReproduzir = true
+          videoPronto = true
+        }
       }
 
       override fun onPlaybackStateChanged(estado: Int) {
         carregando = estado == Player.STATE_BUFFERING
-        if (estado == Player.STATE_READY) abertura = false
+        if (estado == Player.STATE_READY) {
+          val alvo = alvoRetomada
+          if (seekInicialPendente && alvo > 0L) {
+            val dur = player.duration
+            val alvoSeguro = if (dur > 10_000L) alvo.coerceAtMost(dur - 5_000L) else alvo
+            if (abs(player.currentPosition - alvoSeguro) > 3_000L) {
+              player.seekTo(alvoSeguro)
+            }
+            onde = alvoSeguro
+            seekInicialPendente = false
+          }
+          jaComecouReproduzir = true
+          videoPronto = true
+        }
       }
 
       override fun onVideoSizeChanged(tamanho: VideoSize) {
@@ -359,8 +574,10 @@ private fun Palco(
       }
 
       override fun onPlayerError(erro: PlaybackException) {
-        if (player.currentPosition > 0) {
+        if (jaComecouReproduzir && !seekInicialPendente && player.currentPosition > 0L) {
+          alvoRetomada = player.currentPosition
           onde = player.currentPosition
+          seekInicialPendente = true
         }
         if (!tentouRenovar && id > 0) {
           tentouRenovar = true
@@ -369,7 +586,7 @@ private fun Palco(
           escopo.launch {
             Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
             val nova = try {
-              Fontes.procurar(tipo, id, temporada, episodio, ignorarUrl = urlAtual)
+              Fontes.procurar(tipo, id, temporada, episodio, ignorarUrl = urlAtual.ifBlank { null })
             } catch (_: Exception) {
               null
             }
@@ -380,59 +597,54 @@ private fun Palco(
               refererRef.set(nova.referer)
               tentativa++
             } else {
-              falha = "Nao deu para tocar este endereco. " +
-                "O servidor pode ter recusado o pedido ou o link expirou."
               carregando = false
               abertura = false
+              voltarPorIndisponivel()
             }
           }
           return
         }
-        falha = "Nao deu para tocar este endereco. " +
-          "O servidor pode ter recusado o pedido ou o link expirou."
         carregando = false
         abertura = false
+        voltarPorIndisponivel()
       }
     }
     player.addListener(ouvinte)
     onDispose {
-      val p = player.currentPosition
-      val d = player.duration
-      if (d > 0) {
-        val marca =
-          Marca(tipo, id, titulo, cartaz, temporada, episodio, p, d, System.currentTimeMillis())
-        Guardados.marcar(ctx, marca)
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-          try {
-            Progresso.guardar(marca, terminou = marca.fracao >= 0.95f)
-          } catch (_: Exception) {
-          }
-        }
-      }
+      salvarProgressoAtual()
       player.removeListener(ouvinte)
       player.release()
     }
   }
 
   LaunchedEffect(Unit) {
+    var ultimoEnvio = 0L
     while (true) {
-      onde = player.currentPosition
-      quanto = if (player.duration > 0) player.duration else 0L
-      guardado = player.bufferedPosition
+      if (videoPronto && !seekInicialPendente) {
+        onde = player.currentPosition
+        quanto = if (player.duration > 0) player.duration else 0L
+        guardado = player.bufferedPosition
+        val agora = System.currentTimeMillis()
+        if (player.isPlaying && quanto > 0L && onde >= 1_000L && agora - ultimoEnvio >= 10_000L) {
+          ultimoEnvio = agora
+          salvarProgressoAtual()
+        }
+      } else if (alvoRetomada > 0L) {
+        onde = alvoRetomada
+      }
       delay(400)
     }
   }
 
   LaunchedEffect(ultimoToque, tocando) {
+    if (ultimoToque == 0L && tocando) {
+      quieto = true
+      return@LaunchedEffect
+    }
     quieto = false
     if (!tocando) return@LaunchedEffect
     delay(4000)
     quieto = true
-  }
-
-  LaunchedEffect(Unit) {
-    delay(2000)
-    abertura = false
   }
 
   LaunchedEffect(avisoPulo) {
@@ -448,14 +660,23 @@ private fun Palco(
 
   fun virarPlay() {
     acordar()
-    if (player.isPlaying) player.pause() else player.play()
+    if (player.isPlaying) {
+      salvarProgressoAtual()
+      player.pause()
+    } else {
+      player.play()
+    }
   }
 
   fun correr(ms: Long) {
     acordar()
-    val alvo = (player.currentPosition + ms).coerceIn(0L, if (quanto > 0) quanto else Long.MAX_VALUE)
+    val base = if (videoPronto && !seekInicialPendente) player.currentPosition else onde
+    val alvo = (base + ms).coerceIn(0L, if (quanto > 0) quanto else Long.MAX_VALUE)
+    seekInicialPendente = false
+    alvoRetomada = alvo
     player.seekTo(alvo)
     onde = alvo
+    if (jaComecouReproduzir) salvarProgressoAtual(alvo)
     avisoPulo = if (ms > 0) "+${ms / 1000}s" else "${ms / 1000}s"
   }
 
@@ -514,19 +735,20 @@ private fun Palco(
       modifier = Modifier.fillMaxSize()
     )
 
-    // Abertura curta da marca antes do video iniciar.
-    AnimatedVisibility(
-      visible = abertura,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      label = "abertura"
-    ) {
-      Box(Modifier.fillMaxSize().background(Cor.bg), contentAlignment = Alignment.Center) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text("M", color = Cor.accent, fontSize = if (compacto) 46.sp else 64.sp, fontWeight = FontWeight.Black)
-          Text("ovFlix", color = Cor.text, fontSize = if (compacto) 46.sp else 64.sp, fontWeight = FontWeight.Bold)
+    // Vinheta estilo Netflix: aparece "MovFlix", recolhe o nome deixando o "M"
+    // centralizado e faz o zoom com feixes de luz revelando o filme.
+    if (abertura) {
+      AberturaMovFlix(
+        videoPronto = videoPronto,
+        compacto = compacto,
+        aoComecarZoom = {
+          if (!player.isPlaying) player.play()
+        },
+        aoTerminar = {
+          abertura = false
+          if (!player.isPlaying) player.play()
         }
-      }
+      )
     }
 
     if (carregando && !abertura && falha == null) {
@@ -592,6 +814,34 @@ private fun Palco(
       }
     }
 
+    // Classificacao indicativa estilo Netflix no canto superior esquerdo por alguns segundos.
+    val infoClassificacao = classificacao
+    AnimatedVisibility(
+      visible = mostrarClassificacao && infoClassificacao != null && !abertura && falha == null,
+      enter = fadeIn(animationSpec = tween(durationMillis = 450)),
+      exit = fadeOut(animationSpec = tween(durationMillis = 700)),
+      modifier = Modifier
+        .align(Alignment.TopStart)
+        .windowInsetsPadding(WindowInsets.safeDrawing)
+        .padding(
+          start = if (compacto) 16.dp else 32.dp,
+          top = if (!quieto) {
+            if (compacto) 58.dp else 68.dp
+          } else {
+            if (compacto) 18.dp else 30.dp
+          },
+          end = if (compacto) 16.dp else 32.dp
+        ),
+      label = "classificacao_indicativa"
+    ) {
+      if (infoClassificacao != null) {
+        BannerClassificacaoIndicativa(
+          info = infoClassificacao,
+          compacto = compacto
+        )
+      }
+    }
+
     // Botao discreto de voltar no canto superior esquerdo (some junto com os controles).
     AnimatedVisibility(
       visible = !quieto && !abertura && falha == null,
@@ -634,23 +884,74 @@ private fun Palco(
             bottom = if (compacto) 10.dp else 16.dp
           )
       ) {
-        // Linha do titulo logo acima da barra, exatamente como no player web.
+        // Logo oficial do TMDB (ou nome estilizado se nao houver logo) + subtitulo do episodio, estilo Netflix.
         Row(
           Modifier
             .fillMaxWidth()
-            .padding(bottom = if (compacto) 8.dp else 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
+            .padding(bottom = if (compacto) 10.dp else 14.dp),
+          verticalAlignment = Alignment.Bottom,
           horizontalArrangement = Arrangement.SpaceBetween
         ) {
-          Text(
-            tituloExibido,
-            color = Color.White,
-            fontSize = if (compacto) 16.sp else 20.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-          )
+          Column(Modifier.weight(1f)) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier.padding(bottom = if (compacto) 3.dp else 5.dp)
+            ) {
+              Box(
+                Modifier
+                  .clip(RoundedCornerShape(4.dp))
+                  .background(Cor.accentStrong)
+                  .padding(horizontal = 5.dp, vertical = 1.dp)
+              ) {
+                Text(
+                  "M",
+                  color = Color.White,
+                  fontSize = if (compacto) 9.sp else 10.5.sp,
+                  fontWeight = FontWeight.Black
+                )
+              }
+              Text(
+                text = "MovFlix",
+                color = Color(0xFFCBD5E1),
+                fontSize = if (compacto) 10.sp else 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp
+              )
+            }
+
+            LogoDoTitulo(
+              titulo = titulo,
+              logoUrl = logoTituloUrl,
+              alturaMaxima = if (compacto) 48.dp else 72.dp,
+              larguraMaxima = if (compacto) 220.dp else 320.dp,
+              tamanhoFonteFallback = if (compacto) 20.sp else 28.sp,
+              maxLinhasFallback = 1,
+              sombraTexto = Shadow(
+                color = Color(0xCC000000),
+                offset = Offset(0f, 2f),
+                blurRadius = 8f
+              ),
+              modifier = Modifier.testTag("player_title_logo")
+            )
+
+            if (tipo.ehSerie) {
+              val subtituloSerie = if (!nomeEpisodio.isNullOrBlank() && nomeEpisodio != "Episódio $episodio") {
+                "T$temporada:E$episodio · $nomeEpisodio"
+              } else {
+                "Temporada $temporada · Episódio $episodio"
+              }
+              Spacer(Modifier.height(if (compacto) 3.dp else 5.dp))
+              Text(
+                text = subtituloSerie,
+                color = Color(0xFFE2E8F0),
+                fontSize = if (compacto) 12.sp else 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+          }
 
           if (tipo.ehSerie) {
             Spacer(Modifier.width(12.dp))
@@ -687,7 +988,8 @@ private fun Palco(
                       id = id,
                       temporada = temporada,
                       episodio = proximo,
-                      posicao = Guardados.posicaoDe(ctx, tipo, id, temporada, proximo)
+                      posicao = Guardados.posicaoDe(ctx, tipo, id, temporada, proximo),
+                      fundo = fundo
                     )
                     aoSair()
                   }
@@ -743,8 +1045,11 @@ private fun Palco(
               acordar()
               if (quanto > 0) {
                 val alvo = (quanto * f).toLong()
+                seekInicialPendente = false
+                alvoRetomada = alvo
                 onde = alvo
                 player.seekTo(alvo)
+                if (jaComecouReproduzir) salvarProgressoAtual(alvo)
               }
             },
             aoPularTecla = { deltaMs -> correr(deltaMs) }
@@ -761,6 +1066,106 @@ private fun Palco(
           }
         }
       }
+    }
+  }
+}
+
+/**
+ * Faixa de classificacao indicativa exibida nos primeiros segundos da reproducao,
+ * no estilo Netflix Brasil: barra vertical colorida | "Classificação" | selo oficial (AL/A10/A12/A14/A16/A18) | descritores.
+ */
+@Composable
+private fun BannerClassificacaoIndicativa(
+  info: ClassificacaoIndicativa,
+  compacto: Boolean
+) {
+  val corSelo = when (info.idade) {
+    0 -> Color(0xFF00A859)
+    10 -> Color(0xFF0095DA)
+    12 -> Color(0xFFF5C518)
+    14 -> Color(0xFFF27A1A)
+    16 -> Color(0xFFE52421)
+    else -> Color(0xFF141414)
+  }
+  val corBarra = if (info.idade >= 18) Color(0xFFE52421) else corSelo
+  val corTextoSelo = if (info.idade == 12) Color(0xFF111111) else Color.White
+  val sombraTexto = Shadow(
+    color = Color(0xCC000000),
+    offset = Offset(0f, 1.5f),
+    blurRadius = 6f
+  )
+
+  Row(
+    modifier = Modifier
+      .testTag("player_content_rating_banner")
+      .clip(RoundedCornerShape(8.dp))
+      .background(
+        Brush.horizontalGradient(
+          listOf(Color(0x99000000), Color(0x66000000), Color(0x18000000))
+        )
+      )
+      .padding(
+        start = if (compacto) 8.dp else 10.dp,
+        end = if (compacto) 16.dp else 22.dp,
+        top = if (compacto) 6.dp else 8.dp,
+        bottom = if (compacto) 6.dp else 8.dp
+      ),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Box(
+      Modifier
+        .width(if (compacto) 3.dp else 4.dp)
+        .height(if (compacto) 26.dp else 32.dp)
+        .clip(RoundedCornerShape(2.dp))
+        .background(corBarra)
+    )
+    Spacer(Modifier.width(if (compacto) 10.dp else 14.dp))
+    Text(
+      text = "Classificação",
+      style = TextStyle(
+        color = Color.White,
+        fontSize = if (compacto) 14.sp else 18.sp,
+        fontWeight = FontWeight.Bold,
+        shadow = sombraTexto
+      ),
+      maxLines = 1
+    )
+    Spacer(Modifier.width(if (compacto) 9.dp else 12.dp))
+    Box(
+      modifier = Modifier
+        .size(if (compacto) 26.dp else 32.dp)
+        .clip(RoundedCornerShape(5.dp))
+        .background(corSelo)
+        .then(
+          if (info.idade >= 18) {
+            Modifier.border(1.5.dp, Color.White, RoundedCornerShape(5.dp))
+          } else {
+            Modifier
+          }
+        ),
+      contentAlignment = Alignment.Center
+    ) {
+      Text(
+        text = info.selo,
+        color = corTextoSelo,
+        fontSize = if (compacto) 11.sp else 13.5.sp,
+        fontWeight = FontWeight.Black,
+        maxLines = 1
+      )
+    }
+    if (info.descritores.isNotBlank()) {
+      Spacer(Modifier.width(if (compacto) 9.dp else 12.dp))
+      Text(
+        text = info.descritores,
+        style = TextStyle(
+          color = Color(0xFFF8FAFC),
+          fontSize = if (compacto) 13.sp else 16.sp,
+          fontWeight = FontWeight.SemiBold,
+          shadow = sombraTexto
+        ),
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+      )
     }
   }
 }

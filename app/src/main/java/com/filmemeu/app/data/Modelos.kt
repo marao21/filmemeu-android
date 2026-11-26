@@ -17,7 +17,15 @@ enum class Tipo(val chave: String, val rotulo: String) {
   val ehSerie: Boolean get() = this != FILME
 
   companion object {
-    fun de(chave: String?): Tipo = entries.firstOrNull { it.chave == chave } ?: FILME
+    fun de(chave: String?): Tipo {
+      val norm = chave?.trim()?.lowercase().orEmpty()
+      return when (norm) {
+        "serie", "series", "tv", "show" -> SERIE
+        "anime", "animes", "animacao", "animação", "animation" -> ANIME
+        "filme", "filmes", "movie", "movies" -> FILME
+        else -> entries.firstOrNull { it.chave == norm } ?: FILME
+      }
+    }
   }
 }
 
@@ -29,15 +37,42 @@ data class Item(
   val nota: Double?,
   val cartaz: String?,
   val fundo: String?,
-  val sinopse: String
+  val sinopse: String,
+  val categoria: String? = null,
+  val logo: String? = null
 )
 
 data class Genero(val id: Int, val nome: String)
 
 data class Temporada(val numero: Int, val nome: String, val episodios: Int)
 
+data class Episodio(
+  val numero: Int,
+  val temporada: Int,
+  val nome: String,
+  val sinopse: String,
+  val miniatura: String?,
+  val duracaoMin: Int?
+)
+
+/** Classificacao indicativa brasileira exibida ao iniciar o video (ex: A16 · violencia, violencia sexual). */
+data class ClassificacaoIndicativa(
+  val selo: String,
+  val idade: Int,
+  val descritores: String
+)
+
 /** De qual endpoint uma fileira puxa mais paginas ao rolar para o lado. */
-enum class OrigemFileira { LANCAMENTOS, CONSAGRADOS, GENERO }
+enum class OrigemFileira {
+  LANCAMENTOS,
+  CONSAGRADOS,
+  GENERO,
+  DORAMAS,
+  DORAMAS_RECENTES,
+  DORAMAS_CONSAGRADOS,
+  DORAMAS_GENERO,
+  RELIGIOSOS
+}
 
 /** Uma fileira da casa: o nome em cima e os cartazes embaixo. */
 data class Fileira(
@@ -95,8 +130,14 @@ data class Marca(
   val episodio: Int,
   val posicao: Long,
   val duracao: Long,
-  val quando: Long
+  val quando: Long,
+  val fundo: String? = null,
+  val terminou: Boolean = false
 ) {
   val fracao: Float
-    get() = if (duracao <= 0) 0f else (posicao.toFloat() / duracao.toFloat()).coerceIn(0f, 1f)
+    get() = when {
+      terminou -> 1f
+      duracao <= 0 -> 0f
+      else -> (posicao.toFloat() / duracao.toFloat()).coerceIn(0f, 1f)
+    }
 }

@@ -93,21 +93,29 @@ fun TelaPerfis(aoEscolher: (Perfil) -> Unit, aoSair: () -> Unit) {
   suspend fun recarregar() {
     carregando = true
     try {
-      lista = Conta.garantirPerfis()
+      lista = try {
+        Conta.garantirPerfis()
+      } catch (e: com.filmemeu.app.net.HttpErro) {
+        if (e.codigo == 401 && Conta.renovar(ctx)) {
+          Conta.garantirPerfis()
+        } else {
+          throw e
+        }
+      }
       recado = if (lista.isEmpty()) "Nao achamos nenhum perfil nesta conta." else null
-    } catch (e: Exception) {
-      // Engolir o erro aqui era o que escondia a falha: a tela recebia uma
-      // lista vazia e nao tinha como saber que nada chegou.
+    } catch (_: Exception) {
       recado = "Nao deu para ler os perfis. Tente de novo."
     }
     carregando = false
   }
 
   LaunchedEffect(Unit) {
-    recarregar()
-    try {
-      capas = Tmdb.lancamentos(Tipo.FILME).filter { it.fundo != null }.take(8)
-    } catch (_: Exception) {
+    launch { recarregar() }
+    launch {
+      try {
+        capas = Tmdb.lancamentos(Tipo.FILME).filter { it.fundo != null }.take(8)
+      } catch (_: Exception) {
+      }
     }
   }
 

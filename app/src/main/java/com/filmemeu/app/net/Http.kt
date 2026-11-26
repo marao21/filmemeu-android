@@ -2,6 +2,8 @@ package com.filmemeu.app.net
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -28,9 +30,16 @@ object Http {
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+  private val dispatcher = Dispatcher().apply {
+    maxRequests = 64
+    maxRequestsPerHost = 20
+  }
+
   val cliente: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(30, TimeUnit.SECONDS)
+    .dispatcher(dispatcher)
+    .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+    .connectTimeout(12, TimeUnit.SECONDS)
+    .readTimeout(25, TimeUnit.SECONDS)
     .followRedirects(true)
     .build()
 

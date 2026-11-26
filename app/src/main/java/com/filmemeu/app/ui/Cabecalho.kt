@@ -49,21 +49,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.filmemeu.app.data.Conta
 
-/** As abas do cabecalho, na mesma ordem e grafia da versao web. */
-val ABAS_PRINCIPAIS = listOf("Início", "Filmes", "Séries", "Animações")
+/** As abas do cabecalho, com secao dedicada para Doramas. */
+val ABAS_PRINCIPAIS = listOf("Início", "Filmes", "Séries", "Doramas")
+const val ABA_DORAMAS = 3
 const val ABA_MINHA = 4
 
 /**
  * O cabecalho unificado do MovFlix, igual ao da versao web.
  *
- * Avatar do perfil a esquerda; lupa de busca + Início, Filmes, Séries,
- * Animações | Minha MovFlix centralizados; responsivo para TV box, sticks,
- * tablets e celulares na horizontal.
- *
- * Quando o foco sobe para qualquer botao do cabecalho, chama [aoFocarCabecalho]
- * para rolar a tela toda para o topo. Quando o usuario aperta para baixo em
- * qualquer botao do cabecalho, chama [aoDescerDoCabecalho] para cair no botao
- * Assistir do destaque (ou no primeiro card quando nao ha destaque).
+ * Navegacao horizontal 100% explicita pelo D-pad entre:
+ * Avatar <-> Busca (Lupa) <-> Início <-> Filmes <-> Séries <-> Doramas <-> Minha MovFlix,
+ * com FocusRequesters fixos para nunca perder o cursor ao trocar de aba.
  */
 @Composable
 fun CabecalhoMovFlix(
@@ -74,7 +70,7 @@ fun CabecalhoMovFlix(
   aoTrocarAba: (Int) -> Unit,
   aoTrocarPerfil: () -> Unit,
   aoSair: () -> Unit,
-  focoAbaAtiva: FocusRequester? = null,
+  aoRegistrarFocarCabecalho: (() -> Unit) -> Unit = {},
   trocarAbaAoFocar: Boolean = false,
   aoFocarCabecalho: () -> Unit = {},
   aoDescerDoCabecalho: (() -> Boolean)? = null
@@ -83,23 +79,63 @@ fun CabecalhoMovFlix(
   val p = Conta.perfil
   val tamAvatar = if (compacto) 34 else 40
 
-  // FocusRequesters estaveis para nunca perder foco no cabecalho quando a aba ativa muda.
-  val focoLupaInterno = remember { FocusRequester() }
-  val focosAbasInternos = remember { List(ABAS_PRINCIPAIS.size) { FocusRequester() } }
-  val focoMinhaInterno = remember { FocusRequester() }
+  // FocusRequesters fixos e permanentes por botao para nunca perder o foco durante recomposicoes.
+  val focoAvatar = remember { FocusRequester() }
+  val focoLupa = remember { FocusRequester() }
+  val focosAbas = remember { List(ABAS_PRINCIPAIS.size) { FocusRequester() } }
+  val focoMinha = remember { FocusRequester() }
+  val focoTrocarPerfil = remember { FocusRequester() }
+  val focoSair = remember { FocusRequester() }
+
+  LaunchedEffect(abaSelecionada, buscaAberta) {
+    aoRegistrarFocarCabecalho {
+      val alvo = when {
+        buscaAberta -> focoLupa
+        abaSelecionada == ABA_MINHA -> focoMinha
+        else -> focosAbas[abaSelecionada.coerceIn(0, ABAS_PRINCIPAIS.lastIndex)]
+      }
+      runCatching { alvo.requestFocus() }
+    }
+  }
+
+  fun tratarSetaHorizontal(
+    evKey: Key,
+    esquerda: FocusRequester?,
+    direita: FocusRequester?
+  ): Boolean {
+    return when (evKey) {
+      Key.DirectionLeft -> {
+        if (esquerda != null) {
+          menuAberto = false
+          runCatching { esquerda.requestFocus() }
+        }
+        true
+      }
+      Key.DirectionRight -> {
+        if (direita != null) {
+          menuAberto = false
+          runCatching { direita.requestFocus() }
+        }
+        true
+      }
+      Key.DirectionUp -> true
+      Key.DirectionDown -> {
+        if (menuAberto) {
+          runCatching { focoTrocarPerfil.requestFocus() }
+          true
+        } else {
+          aoDescerDoCabecalho?.invoke() == true
+        }
+      }
+      else -> false
+    }
+  }
 
   Column(
     Modifier
       .fillMaxWidth()
       .onFocusChanged { estado ->
         if (estado.hasFocus) aoFocarCabecalho()
-      }
-      .onPreviewKeyEvent { evento ->
-        if (!menuAberto && evento.type == KeyEventType.KeyDown && evento.key == Key.DirectionDown) {
-          aoDescerDoCabecalho?.invoke() == true
-        } else {
-          false
-        }
       }
       .background(
         Brush.verticalGradient(listOf(Color(0xFF0A1120), Color(0xEE0F172A)))
@@ -113,15 +149,24 @@ fun CabecalhoMovFlix(
       Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically
     ) {
-      // Avatar do perfil no canto esquerdo, igual ao web.
+      // Avatar do perfil no canto esquerdo, conectado diretamente a Lupa pela seta direita.
       val fonteAvatar = remember { MutableInteractionSource() }
       val focadoAvatar by fonteAvatar.collectIsFocusedAsState()
       Box(
         Modifier
           .testTag("profile_menu_button")
+          .focusRequester(focoAvatar)
+          .onPreviewKeyEvent { ev ->
+            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            tratarSetaHorizontal(ev.key, esquerda = null, direita = focoLupa)
+          }
           .border(
-            width = if (focadoAvatar || menuAberto) 2.dp else 1.dp,
-            color = if (focadoAvatar || menuAberto) Cor.accent else Cor.lineSoft,
+            width = if (focadoAvatar || menuAberto) 2.5.dp else 1.dp,
+            color = when {
+              focadoAvatar -> Color.White
+              menuAberto -> Cor.accent
+              else -> Cor.lineSoft
+            },
             shape = RoundedCornerShape(10.dp)
           )
           .clip(RoundedCornerShape(10.dp))
@@ -149,9 +194,12 @@ fun CabecalhoMovFlix(
           BotaoLupa(
             ativa = buscaAberta,
             compacto = compacto,
-            modifier = Modifier.focusRequester(
-              if (buscaAberta && focoAbaAtiva != null) focoAbaAtiva else focoLupaInterno
-            ),
+            modifier = Modifier
+              .focusRequester(focoLupa)
+              .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                tratarSetaHorizontal(ev.key, esquerda = focoAvatar, direita = focosAbas[0])
+              },
             aoTocar = {
               menuAberto = false
               aoAbrirBusca()
@@ -160,15 +208,20 @@ fun CabecalhoMovFlix(
 
           ABAS_PRINCIPAIS.forEachIndexed { indice, nome ->
             val selecionada = !buscaAberta && abaSelecionada == indice
+            val reqEsquerda = if (indice == 0) focoLupa else focosAbas[indice - 1]
+            val reqDireita = if (indice == ABAS_PRINCIPAIS.lastIndex) focoMinha else focosAbas[indice + 1]
             BotaoAbaWeb(
               texto = nome,
               selecionada = selecionada,
               compacto = compacto,
               destaquePilula = false,
               trocarAoFocar = trocarAbaAoFocar,
-              modifier = Modifier.focusRequester(
-                if (selecionada && focoAbaAtiva != null) focoAbaAtiva else focosAbasInternos[indice]
-              ),
+              modifier = Modifier
+                .focusRequester(focosAbas[indice])
+                .onPreviewKeyEvent { ev ->
+                  if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                  tratarSetaHorizontal(ev.key, esquerda = reqEsquerda, direita = reqDireita)
+                },
               aoTocar = {
                 menuAberto = false
                 aoTrocarAba(indice)
@@ -192,9 +245,12 @@ fun CabecalhoMovFlix(
             compacto = compacto,
             destaquePilula = true,
             trocarAoFocar = trocarAbaAoFocar,
-            modifier = Modifier.focusRequester(
-              if (minhaAtiva && focoAbaAtiva != null) focoAbaAtiva else focoMinhaInterno
-            ),
+            modifier = Modifier
+              .focusRequester(focoMinha)
+              .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                tratarSetaHorizontal(ev.key, esquerda = focosAbas.last(), direita = null)
+              },
             aoTocar = {
               menuAberto = false
               aoTrocarAba(ABA_MINHA)
@@ -224,11 +280,59 @@ fun CabecalhoMovFlix(
           fontSize = 13.sp,
           fontWeight = FontWeight.SemiBold
         )
-        BotaoTexto("Trocar de perfil", tamanho = 13) {
+        BotaoTexto(
+          "Trocar de perfil",
+          tamanho = 13,
+          modifier = Modifier
+            .focusRequester(focoTrocarPerfil)
+            .onPreviewKeyEvent { ev ->
+              if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+              when (ev.key) {
+                Key.DirectionUp -> {
+                  runCatching { focoAvatar.requestFocus() }
+                  true
+                }
+                Key.DirectionRight -> {
+                  runCatching { focoSair.requestFocus() }
+                  true
+                }
+                Key.DirectionLeft -> true
+                Key.DirectionDown -> {
+                  menuAberto = false
+                  aoDescerDoCabecalho?.invoke() == true
+                }
+                else -> false
+              }
+            }
+        ) {
           menuAberto = false
           aoTrocarPerfil()
         }
-        BotaoTexto("Sair", tamanho = 13) {
+        BotaoTexto(
+          "Sair",
+          tamanho = 13,
+          modifier = Modifier
+            .focusRequester(focoSair)
+            .onPreviewKeyEvent { ev ->
+              if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+              when (ev.key) {
+                Key.DirectionUp -> {
+                  runCatching { focoAvatar.requestFocus() }
+                  true
+                }
+                Key.DirectionLeft -> {
+                  runCatching { focoTrocarPerfil.requestFocus() }
+                  true
+                }
+                Key.DirectionRight -> true
+                Key.DirectionDown -> {
+                  menuAberto = false
+                  aoDescerDoCabecalho?.invoke() == true
+                }
+                else -> false
+              }
+            }
+        ) {
           menuAberto = false
           aoSair()
         }
@@ -254,14 +358,18 @@ private fun BotaoLupa(
       .clip(CircleShape)
       .background(
         when {
+          focado -> Color(0xFF1D3557)
           ativa -> Cor.line
-          focado -> Color(0xFF1A2942)
           else -> Color.Transparent
         }
       )
       .border(
-        width = if (focado || ativa) 1.5.dp else 0.dp,
-        color = if (focado || ativa) Cor.accent else Color.Transparent,
+        width = if (focado) 2.5.dp else if (ativa) 1.5.dp else 0.dp,
+        color = when {
+          focado -> Color.White
+          ativa -> Cor.accent
+          else -> Color.Transparent
+        },
         shape = CircleShape
       )
       .focusable(interactionSource = fonte)
@@ -297,7 +405,6 @@ private fun BotaoAbaWeb(
     }
   }
 
-  val mostrarBordaAccent = focada || (destaquePilula && selecionada)
   val mostrarFundoPilula = selecionada || focada
 
   Box(
@@ -312,8 +419,12 @@ private fun BotaoAbaWeb(
         }
       )
       .border(
-        width = if (mostrarBordaAccent) 1.5.dp else 0.dp,
-        color = if (mostrarBordaAccent) Cor.accent else Color.Transparent,
+        width = if (focada) 2.dp else if (destaquePilula && selecionada) 1.5.dp else 0.dp,
+        color = when {
+          focada -> Color.White
+          destaquePilula && selecionada -> Cor.accent
+          else -> Color.Transparent
+        },
         shape = raioPilula
       )
       .focusable(interactionSource = fonte)

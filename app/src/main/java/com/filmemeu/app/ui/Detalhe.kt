@@ -14,22 +14,34 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +54,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -59,10 +72,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.filmemeu.app.data.Conta
-import com.filmemeu.app.data.Fonte
-import com.filmemeu.app.data.Fontes
 import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.Item
+import com.filmemeu.app.data.Progresso
 import com.filmemeu.app.data.Temporada
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
@@ -71,10 +83,12 @@ import kotlinx.coroutines.launch
 
 /**
  * A pagina de informacoes do titulo:
- * - Mesmo cabecalho superior do MovFlix (avatar, lupa, abas, Minha MovFlix)
- * - Palco widescreen limpo com trailer automatico com audio (sem botoes flutuantes)
- * - Foco inicial sempre no botao "▶ Assistir" (ou "▶ Continuar assistindo")
- * - Apertar para baixo desce suavemente para a fileira "Relacionados"
+ * - Filmes: botao principal "▶ Assistir" (ou "▶ Continuar assistindo") + "+ Minha lista"
+ * - Series/Animacoes (estilo Netflix TV):
+ *   1) Pilula principal mostrando onde a pessoa parou: "▶ Temporada X: EY"
+ *   2) "Episódios e mais" abrindo a tela de temporadas e episodios com miniaturas e barra cheia
+ *   3) "+ Minha lista" / "✓ Na minha lista"
+ * - Foco inicial sempre no botao principal de assistir; apertar para baixo desce para Relacionados.
  */
 @Composable
 fun TelaDetalhe(
@@ -85,70 +99,41 @@ fun TelaDetalhe(
   aoTrocarPerfil: () -> Unit,
   aoSair: () -> Unit,
   aoVoltar: () -> Unit,
-  aoAssistir: (Fonte, Long) -> Unit,
+  aoAssistir: (temporada: Int, episodio: Int, posicao: Long, iniciarDoInicio: Boolean) -> Unit,
   aoAbrirOutro: (Item) -> Unit
 ) {
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val infantil = Conta.perfil?.infantil == true
 
+  var itemAtual by remember(item.id, item.tipo) { mutableStateOf(item) }
   var temporadas by remember(item.id) { mutableStateOf<List<Temporada>>(emptyList()) }
-  var temporada by remember(item.id) { mutableStateOf(1) }
-  var episodio by remember(item.id) { mutableStateOf(1) }
   var parecidos by remember(item.id) { mutableStateOf<List<Item>>(emptyList()) }
   var trailerKey by remember(item.id) { mutableStateOf<String?>(null) }
   var trailerPronto by remember(item.id) { mutableStateOf(false) }
   var trailerWebView by remember(item.id) { mutableStateOf<WebView?>(null) }
   var naMinha by remember(item.id) { mutableStateOf(Guardados.estaNaMinha(ctx, item.tipo, item.id)) }
+  var episodiosAbertos by remember(item.id) { mutableStateOf(false) }
+  var recarregarProgresso by remember(item.id) { mutableIntStateOf(0) }
 
-  var procurandoFonte by remember(item.id) { mutableStateOf(false) }
-  var recadoDaBusca by remember(item.id) { mutableStateOf("") }
   val escopo = rememberCoroutineScope()
 
   val estadoRolagem = rememberScrollState()
   val focoAssistir = remember(item.id) { FocusRequester() }
   val focoPrimeiroRelacionado = remember(item.id) { FocusRequester() }
 
-  // Ao abrir qualquer titulo, posiciona no topo e coloca o cursor direto no botao Assistir.
-  LaunchedEffect(item.id) {
-    estadoRolagem.scrollTo(0)
-    var focou = false
-    repeat(6) {
-      if (!focou) {
-        delay(24)
-        focou = runCatching { focoAssistir.requestFocus(); true }.getOrDefault(false)
-      }
-    }
-  }
-
-  LaunchedEffect(item.id) {
-    if (item.tipo.ehSerie) {
-      temporadas = try {
-        Tmdb.temporadas(item.id)
-      } catch (_: Exception) {
-        emptyList()
-      }
-    }
-    trailerKey = try {
-      Tmdb.trailer(item.tipo, item.id)
-    } catch (_: Exception) {
-      null
-    }
-    parecidos = try {
-      Tmdb.parecidos(item.tipo, item.id, infantil)
-    } catch (_: Exception) {
-      emptyList()
-    }
-  }
-
-  DisposableEffect(lifecycleOwner, trailerWebView) {
+  // Atualiza automaticamente o ponto de parada ao voltar do player.
+  DisposableEffect(lifecycleOwner, trailerWebView, episodiosAbertos) {
     val obs = LifecycleEventObserver { _, evento ->
+      if (evento == Lifecycle.Event.ON_RESUME) {
+        recarregarProgresso++
+      }
       val wv = trailerWebView ?: return@LifecycleEventObserver
       runCatching {
         if (evento == Lifecycle.Event.ON_PAUSE || evento == Lifecycle.Event.ON_STOP) {
           wv.evaluateJavascript("if(window.pausarTrailer) window.pausarTrailer();", null)
           wv.onPause()
-        } else if (evento == Lifecycle.Event.ON_RESUME) {
+        } else if (evento == Lifecycle.Event.ON_RESUME && !episodiosAbertos) {
           wv.onResume()
           wv.evaluateJavascript("if(window.tocarComSom) window.tocarComSom();", null)
         }
@@ -160,7 +145,88 @@ fun TelaDetalhe(
     }
   }
 
-  val onde = Guardados.posicaoDe(ctx, item.tipo, item.id, temporada, episodio)
+  // Ao abrir o titulo ou voltar da tela de episodios, foca o botao principal de assistir.
+  LaunchedEffect(item.id, episodiosAbertos) {
+    if (episodiosAbertos) return@LaunchedEffect
+    estadoRolagem.scrollTo(0)
+    var focou = false
+    repeat(6) {
+      if (!focou) {
+        delay(24)
+        focou = runCatching { focoAssistir.requestFocus(); true }.getOrDefault(false)
+      }
+    }
+  }
+
+  LaunchedEffect(item.id) {
+    // Sincroniza progresso da conta para refletir o episodio exato visto na TV ou outro Android.
+    launch {
+      Progresso.sincronizar(ctx)
+      recarregarProgresso++
+    }
+    // Completa detalhes (fundo, sinopse, ano, nota, categoria e logo PNG) pelo TMDB quando faltar algum campo.
+    if (itemAtual.logo == null ||
+      itemAtual.categoria.isNullOrBlank() ||
+      itemAtual.sinopse.isBlank() ||
+      itemAtual.fundo == null ||
+      itemAtual.ano == null
+    ) {
+      val completo = try {
+        Tmdb.detalhe(item.tipo, item.id)
+      } catch (_: Exception) {
+        null
+      }
+      if (completo != null) {
+        itemAtual = itemAtual.copy(
+          titulo = completo.titulo.ifBlank { itemAtual.titulo },
+          ano = itemAtual.ano ?: completo.ano,
+          nota = itemAtual.nota ?: completo.nota,
+          cartaz = itemAtual.cartaz ?: completo.cartaz,
+          fundo = itemAtual.fundo ?: completo.fundo,
+          sinopse = itemAtual.sinopse.ifBlank { completo.sinopse },
+          categoria = completo.categoria ?: itemAtual.categoria,
+          logo = completo.logo ?: itemAtual.logo
+        )
+      }
+    }
+    if (item.tipo.ehSerie) {
+      temporadas = try {
+        Tmdb.temporadas(item.id)
+      } catch (_: Exception) {
+        emptyList()
+      }
+    }
+    parecidos = try {
+      Tmdb.parecidos(item.tipo, item.id, infantil)
+    } catch (_: Exception) {
+      emptyList()
+    }
+    // Aguarda a abertura da tela assentar antes de iniciar o WebView do trailer na TV Box.
+    delay(750)
+    trailerKey = try {
+      Tmdb.trailer(item.tipo, item.id)
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  val paradaSerie = remember(recarregarProgresso, item.id, temporadas) {
+    if (item.tipo.ehSerie) {
+      Guardados.ondeParouSerie(ctx, item.tipo, item.id, temporadas)
+    } else {
+      Guardados.ParadaSerie(1, 1, Guardados.posicaoDe(ctx, item.tipo, item.id, 1, 1), 0f)
+    }
+  }
+  val marcaFilme = remember(recarregarProgresso, item.id) {
+    if (item.tipo.ehSerie) {
+      null
+    } else {
+      Guardados.continuar(ctx).firstOrNull { it.tipo == item.tipo && it.id == item.id }
+    }
+  }
+  val ondeFilme = remember(recarregarProgresso, item.id) {
+    if (item.tipo.ehSerie) 0L else Guardados.posicaoDe(ctx, item.tipo, item.id, 1, 1)
+  }
 
   fun pausarTrailerAntesDeSair() {
     trailerWebView?.let { wv ->
@@ -198,43 +264,6 @@ fun TelaDetalhe(
     }
   }
 
-  fun assistir(doComeco: Boolean) {
-    if (procurandoFonte) return
-    procurandoFonte = true
-    recadoDaBusca = ""
-
-    escopo.launch {
-      val guardadaAgora = Guardados.fonte(ctx, item.tipo, item.id, temporada, episodio)
-      if (guardadaAgora != null) {
-        val ver = Fontes.verificar(guardadaAgora.url, guardadaAgora.referer)
-        if (ver is Fontes.ResultadoVerificacao.Valida) {
-          procurandoFonte = false
-          val valida = guardadaAgora.copy(url = ver.urlFinal, referer = ver.referer)
-          if (valida.url != guardadaAgora.url) Guardados.guardarFonte(ctx, valida)
-          pausarTrailerAntesDeSair()
-          aoAssistir(valida, if (doComeco) 0L else onde)
-          return@launch
-        }
-        Guardados.apagarFonte(ctx, item.tipo, item.id, temporada, episodio)
-      }
-
-      val achada = try {
-        Fontes.procurar(item.tipo, item.id, temporada, episodio)
-      } catch (_: Exception) {
-        null
-      }
-      procurandoFonte = false
-
-      if (achada != null) {
-        Guardados.guardarFonte(ctx, achada)
-        pausarTrailerAntesDeSair()
-        aoAssistir(achada, if (doComeco) 0L else onde)
-      } else {
-        recadoDaBusca = "Nenhum servidor abriu este título agora."
-      }
-    }
-  }
-
   val alphaTrailer by animateFloatAsState(
     targetValue = if (trailerPronto) 1f else 0f,
     label = "trailer_alpha"
@@ -244,6 +273,23 @@ fun TelaDetalhe(
     val compacto = maxHeight < 460.dp || maxWidth < 740.dp
     val alturaHeroMin = if (compacto) 275.dp else 410.dp
     val larguraCard = if (compacto) 110 else 138
+
+    if (episodiosAbertos && itemAtual.tipo.ehSerie) {
+      TelaEpisodios(
+        item = itemAtual,
+        temporadas = temporadas,
+        temporadaInicial = paradaSerie.temporada,
+        episodioInicial = paradaSerie.episodio,
+        recarregarVersao = recarregarProgresso,
+        compacto = compacto,
+        aoVoltar = { episodiosAbertos = false },
+        aoEscolherEpisodio = { temp, ep, pos ->
+          pausarTrailerAntesDeSair()
+          aoAssistir(temp, ep, pos, false)
+        }
+      )
+      return@BoxWithConstraints
+    }
 
     Column(Modifier.fillMaxSize().background(Cor.bg)) {
       CabecalhoMovFlix(
@@ -288,7 +334,7 @@ fun TelaDetalhe(
             .background(Color(0xFF070C17))
         ) {
           AsyncImage(
-            model = item.fundo ?: item.cartaz,
+            model = itemAtual.fundo ?: itemAtual.cartaz,
             contentDescription = null,
             modifier = Modifier.matchParentSize(),
             contentScale = ContentScale.Crop
@@ -344,49 +390,72 @@ fun TelaDetalhe(
             }
             Vao(if (compacto) 10 else 14)
 
-            Text(
-              item.titulo,
-              color = Cor.text,
-              fontSize = if (compacto) 24.sp else 34.sp,
-              fontWeight = FontWeight.Black,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.fillMaxWidth(if (compacto) 0.65f else 0.48f)
+            LogoDoTitulo(
+              titulo = itemAtual.titulo,
+              logoUrl = itemAtual.logo,
+              alturaMaxima = if (compacto) 58.dp else 90.dp,
+              larguraMaxima = if (compacto) 240.dp else 360.dp,
+              tamanhoFonteFallback = if (compacto) 24.sp else 34.sp,
+              modifier = Modifier
+                .testTag("detail_title_logo")
+                .fillMaxWidth(if (compacto) 0.65f else 0.50f)
             )
-            Vao(6)
+            Vao(8)
 
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-              if (item.nota != null) {
+              if (itemAtual.nota != null) {
                 Text(
-                  "★ ${item.nota}",
+                  "★ ${itemAtual.nota}",
                   color = Cor.warn,
                   fontSize = 13.sp,
                   fontWeight = FontWeight.Bold
                 )
                 Text("·", color = Cor.muted, fontSize = 13.sp)
               }
-              if (item.ano != null) {
-                Text("${item.ano}", color = Cor.muted, fontSize = 13.sp)
+              if (itemAtual.ano != null) {
+                Text("${itemAtual.ano}", color = Cor.muted, fontSize = 13.sp)
                 Text("·", color = Cor.muted, fontSize = 13.sp)
               }
               Text(
-                when (item.tipo) {
-                  Tipo.FILME -> "Filme"
-                  Tipo.SERIE -> "Série"
-                  Tipo.ANIME -> "Animação"
+                when {
+                  itemAtual.tipo == Tipo.FILME -> "Filme"
+                  temporadas.size == 1 -> "1 temporada"
+                  temporadas.size > 1 -> "${temporadas.size} temporadas"
+                  itemAtual.tipo == Tipo.ANIME -> "Animação"
+                  else -> "Série"
                 },
                 color = Cor.muted,
                 fontSize = 13.sp
               )
+              val cat = itemAtual.categoria
+              if (!cat.isNullOrBlank()) {
+                Text("·", color = Cor.muted, fontSize = 13.sp)
+                Box(
+                  Modifier
+                    .testTag("detail_category_badge")
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF14243D))
+                    .border(1.dp, Cor.accent.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                  Text(
+                    cat,
+                    color = Cor.accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                  )
+                }
+              }
             }
 
-            if (item.sinopse.isNotEmpty()) {
+            if (itemAtual.sinopse.isNotEmpty()) {
               Vao(if (compacto) 8 else 12)
               Text(
-                item.sinopse,
+                itemAtual.sinopse,
                 color = Color(0xFFCBD5E1),
                 fontSize = if (compacto) 12.5.sp else 14.sp,
                 lineHeight = if (compacto) 18.sp else 20.sp,
@@ -396,80 +465,112 @@ fun TelaDetalhe(
               )
             }
 
-            if (item.tipo.ehSerie && temporadas.isNotEmpty()) {
-              Vao(12)
-              Text("Temporada", color = Cor.muted, fontSize = 12.sp)
-              Vao(6)
-              LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth(if (compacto) 0.65f else 0.48f)
+            Vao(if (compacto) 12 else 18)
+
+            if (item.tipo.ehSerie) {
+              // Layout estilo Netflix TV (um botao abaixo do outro):
+              // 1) Pilula principal: "▶ Temporada X: EY" (onde a pessoa parou)
+              // 2) "Episódios e mais" (abre tela de temporadas + episodios com barra cheia)
+              // 3) "+ Minha lista" / "✓ Na minha lista"
+              Column(
+                verticalArrangement = Arrangement.spacedBy(if (compacto) 6.dp else 8.dp),
+                modifier = Modifier.widthIn(max = if (compacto) 260.dp else 320.dp)
               ) {
-                items(temporadas) { t ->
-                  Ficha("T" + t.numero, t.numero == temporada) {
-                    temporada = t.numero
-                    episodio = 1
+                BotaoPilulaPrincipal(
+                  rotulo = "Temporada ${paradaSerie.temporada}: E${paradaSerie.episodio}",
+                  progresso = paradaSerie.fracao,
+                  compacto = compacto,
+                  modifier = Modifier
+                    .testTag("detail_watch_button")
+                    .focusRequester(focoAssistir)
+                ) {
+                  pausarTrailerAntesDeSair()
+                  aoAssistir(paradaSerie.temporada, paradaSerie.episodio, paradaSerie.posicao, false)
+                }
+
+                BotaoAcaoListaDetalhe(
+                  icone = Icons.Rounded.VideoLibrary,
+                  texto = "Episódios e mais",
+                  tag = "detail_episodes_button",
+                  compacto = compacto
+                ) {
+                  pausarTrailerAntesDeSair()
+                  episodiosAbertos = true
+                }
+
+                BotaoAcaoListaDetalhe(
+                  icone = if (naMinha) Icons.Rounded.Check else Icons.Rounded.Add,
+                  texto = if (naMinha) "Na minha lista" else "Minha lista",
+                  tag = "detail_mylist_button",
+                  compacto = compacto,
+                  modifier = Modifier.onPreviewKeyEvent { evento ->
+                    if (evento.type == KeyEventType.KeyDown &&
+                      evento.key == Key.DirectionDown &&
+                      parecidos.isNotEmpty()
+                    ) {
+                      descerParaRelacionados()
+                      true
+                    } else {
+                      false
+                    }
+                  }
+                ) {
+                  naMinha = Guardados.virarNaMinha(ctx, itemAtual)
+                }
+              }
+            } else {
+              // Mesmo layout vertical das series (um abaixo do outro):
+              // 1) Pilula principal: "▶ Continuar assistindo" ou "▶ Assistir"
+              // 2) "Assistir do início" (quando ja comecou a ver)
+              // 3) "+ Minha lista" / "✓ Na minha lista"
+              Column(
+                verticalArrangement = Arrangement.spacedBy(if (compacto) 6.dp else 8.dp),
+                modifier = Modifier.widthIn(max = if (compacto) 260.dp else 320.dp)
+              ) {
+                BotaoPilulaPrincipal(
+                  rotulo = if (ondeFilme > 0) "Continuar assistindo" else "Assistir",
+                  progresso = marcaFilme?.fracao ?: 0f,
+                  compacto = compacto,
+                  modifier = Modifier
+                    .testTag("detail_watch_button")
+                    .focusRequester(focoAssistir)
+                ) {
+                  pausarTrailerAntesDeSair()
+                  aoAssistir(1, 1, ondeFilme, false)
+                }
+
+                if (ondeFilme > 0) {
+                  BotaoAcaoListaDetalhe(
+                    icone = Icons.Rounded.Replay,
+                    texto = "Assistir do início",
+                    tag = "detail_restart_button",
+                    compacto = compacto
+                  ) {
+                    pausarTrailerAntesDeSair()
+                    aoAssistir(1, 1, 0L, true)
                   }
                 }
-              }
 
-              val quantos = temporadas.firstOrNull { it.numero == temporada }?.episodios ?: 1
-              Vao(8)
-              Text("Episódio", color = Cor.muted, fontSize = 12.sp)
-              Vao(6)
-              LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth(if (compacto) 0.65f else 0.48f)
-              ) {
-                items((1..quantos).toList()) { e ->
-                  Ficha("" + e, e == episodio) { episodio = e }
-                }
-              }
-            }
-
-            Vao(if (compacto) 12 else 18)
-            Row(
-              Modifier.onPreviewKeyEvent { evento ->
-                if (evento.type == KeyEventType.KeyDown &&
-                  evento.key == Key.DirectionDown &&
-                  parecidos.isNotEmpty()
+                BotaoAcaoListaDetalhe(
+                  icone = if (naMinha) Icons.Rounded.Check else Icons.Rounded.Add,
+                  texto = if (naMinha) "Na minha lista" else "Minha lista",
+                  tag = "detail_mylist_button",
+                  compacto = compacto,
+                  modifier = Modifier.onPreviewKeyEvent { evento ->
+                    if (evento.type == KeyEventType.KeyDown &&
+                      evento.key == Key.DirectionDown &&
+                      parecidos.isNotEmpty()
+                    ) {
+                      descerParaRelacionados()
+                      true
+                    } else {
+                      false
+                    }
+                  }
                 ) {
-                  descerParaRelacionados()
-                  true
-                } else {
-                  false
+                  naMinha = Guardados.virarNaMinha(ctx, itemAtual)
                 }
-              },
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Botao(
-                when {
-                  procurandoFonte -> "Procurando o filme…"
-                  onde > 0 -> "▶ Continuar assistindo"
-                  else -> "▶ Assistir"
-                },
-                modifier = Modifier
-                  .testTag("detail_watch_button")
-                  .focusRequester(focoAssistir),
-                jeito = Jeito.PRIMARIO,
-                pequeno = compacto
-              ) { assistir(false) }
-
-              if (onde > 0) {
-                Botao("Assistir do início", pequeno = compacto) { assistir(true) }
               }
-
-              Botao(
-                if (naMinha) "✓ Na minha lista" else "+ Minha lista",
-                pequeno = true
-              ) {
-                naMinha = Guardados.virarNaMinha(ctx, item)
-              }
-            }
-
-            if (recadoDaBusca.isNotBlank()) {
-              Vao(10)
-              Text(recadoDaBusca, color = Cor.danger, fontSize = 13.sp)
             }
           }
         }
@@ -513,6 +614,130 @@ fun TelaDetalhe(
         }
       }
     }
+  }
+}
+
+/**
+ * Pilula principal da tela de informacoes (filmes e series), estilo Netflix TV.
+ */
+@Composable
+private fun BotaoPilulaPrincipal(
+  rotulo: String,
+  progresso: Float,
+  compacto: Boolean,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val forma = RoundedCornerShape(999.dp)
+
+  Column(modifier.fillMaxWidth()) {
+    Row(
+      Modifier
+        .fillMaxWidth()
+        .clip(forma)
+        .background(if (focado) Color.White else Cor.accent)
+        .border(
+          width = if (focado) 2.5.dp else 0.dp,
+          color = if (focado) Cor.accent else Color.Transparent,
+          shape = forma
+        )
+        .focusable(interactionSource = fonte)
+        .clickable(interactionSource = fonte, indication = null) { aoTocar() }
+        .padding(
+          horizontal = if (compacto) 16.dp else 20.dp,
+          vertical = if (compacto) 9.dp else 11.dp
+        ),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.PlayArrow,
+        contentDescription = null,
+        tint = Color(0xFF06101F),
+        modifier = Modifier.size(if (compacto) 20.dp else 24.dp)
+      )
+      Text(
+        rotulo,
+        color = Color(0xFF06101F),
+        fontSize = if (compacto) 13.5.sp else 15.5.sp,
+        fontWeight = FontWeight.ExtraBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
+
+    if (progresso > 0.02f && progresso < 0.95f) {
+      Spacer(Modifier.height(5.dp))
+      Box(
+        Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp)
+          .height(3.dp)
+          .clip(RoundedCornerShape(999.dp))
+          .background(Color(0x55FFFFFF))
+      ) {
+        Box(
+          Modifier
+            .fillMaxWidth(progresso.coerceIn(0f, 1f))
+            .height(3.dp)
+            .background(Cor.accent)
+        )
+      }
+    }
+  }
+}
+
+/**
+ * Linha de acao abaixo do botao principal da serie ("Episódios e mais", "Minha lista").
+ */
+@Composable
+private fun BotaoAcaoListaDetalhe(
+  icone: ImageVector,
+  texto: String,
+  tag: String,
+  compacto: Boolean,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val forma = RoundedCornerShape(999.dp)
+
+  Row(
+    modifier
+      .fillMaxWidth()
+      .testTag(tag)
+      .clip(forma)
+      .background(if (focado) Color.White else Color(0x660F172A))
+      .border(
+        width = if (focado) 2.dp else 1.dp,
+        color = if (focado) Cor.accent else Color(0x26FFFFFF),
+        shape = forma
+      )
+      .focusable(interactionSource = fonte)
+      .clickable(interactionSource = fonte, indication = null) { aoTocar() }
+      .padding(
+        horizontal = if (compacto) 14.dp else 18.dp,
+        vertical = if (compacto) 8.dp else 10.dp
+      ),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    Icon(
+      imageVector = icone,
+      contentDescription = null,
+      tint = if (focado) Color(0xFF06101F) else Color(0xFFE2E8F0),
+      modifier = Modifier.size(if (compacto) 17.dp else 20.dp)
+    )
+    Text(
+      texto,
+      color = if (focado) Color(0xFF06101F) else Color(0xFFE2E8F0),
+      fontSize = if (compacto) 13.sp else 14.5.sp,
+      fontWeight = if (focado) FontWeight.Bold else FontWeight.SemiBold,
+      maxLines = 1
+    )
   }
 }
 

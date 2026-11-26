@@ -14,6 +14,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "FilmeMeu"
+rootProject.name = "MovFlix"
 
 include(":app")

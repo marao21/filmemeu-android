@@ -1,0 +1,71 @@
+package com.filmemeu.app
+
+import android.app.Application
+import android.graphics.Bitmap
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.filmemeu.app.data.Tmdb
+import com.filmemeu.app.net.Http
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * Inicializacao global do MovFlix otimizada para TV Box, Stick, tablet e celular:
+ * - Cache de memoria calibrado (18% da RAM) e cache em disco (100 MB) para cartazes.
+ * - RGB_565 + bitmaps de hardware para menor uso de memoria e rolagem fluida.
+ * - Pool HTTP balanceado (20 conexoes totais / 10 por host) sem saturar a CPU da TV Box.
+ * - Cache local em disco para respostas JSON do catalogo TMDB.
+ */
+class MovFlixApp : Application(), ImageLoaderFactory {
+
+  override fun onCreate() {
+    super.onCreate()
+    Tmdb.iniciarCache(this)
+  }
+
+  override fun newImageLoader(): ImageLoader {
+    val dispatcher = Dispatcher().apply {
+      maxRequests = 20
+      maxRequestsPerHost = 10
+    }
+    val imgHttp = OkHttpClient.Builder()
+      .dispatcher(dispatcher)
+      .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+      .connectTimeout(10, TimeUnit.SECONDS)
+      .readTimeout(15, TimeUnit.SECONDS)
+      .followRedirects(true)
+      .addInterceptor { chain ->
+        chain.proceed(
+          chain.request().newBuilder()
+            .header("User-Agent", Http.UA)
+            .build()
+        )
+      }
+      .build()
+
+    return ImageLoader.Builder(this)
+      .okHttpClient(imgHttp)
+      .memoryCache {
+        MemoryCache.Builder(this)
+          .maxSizePercent(0.18)
+          .build()
+      }
+      .diskCache {
+        DiskCache.Builder()
+          .directory(File(cacheDir, "img_cache"))
+          .maxSizeBytes(100L * 1024L * 1024L)
+          .build()
+      }
+      .bitmapConfig(Bitmap.Config.RGB_565)
+      .allowHardware(true)
+      .allowRgb565(true)
+      .crossfade(false)
+      .respectCacheHeaders(false)
+      .build()
+  }
+}

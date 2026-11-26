@@ -10,16 +10,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -34,9 +43,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import coil.compose.AsyncImage
 
 /**
  * As cores do site, uma a uma.
@@ -178,6 +194,7 @@ fun Campo(
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  var mostrarSenha by remember { mutableStateOf(false) }
 
   androidx.compose.foundation.layout.Column(modifier) {
     if (rotulo != null) {
@@ -189,42 +206,83 @@ fun Campo(
         modifier = Modifier.padding(bottom = if (compacto) 4.dp else 6.dp)
       )
     }
-    Box(
+    Row(
       Modifier
         .fillMaxWidth()
         .border(if (focado) 2.dp else 1.dp, if (focado) Cor.accentStrong else Cor.lineSoft, raio8)
         .background(Cor.bg, raio8)
-        .padding(horizontal = 12.dp, vertical = if (compacto) 8.dp else 11.dp)
+        .padding(
+          start = 12.dp,
+          end = if (senha) 6.dp else 12.dp,
+          top = if (compacto) 6.dp else 8.dp,
+          bottom = if (compacto) 6.dp else 8.dp
+        ),
+      verticalAlignment = Alignment.CenterVertically
     ) {
-      if (valor.isEmpty() && dica.isNotEmpty()) {
-        Text(dica, color = Cor.placeholder, fontSize = if (compacto) 13.sp else 14.sp)
+      Box(
+        Modifier
+          .weight(1f)
+          .padding(vertical = if (compacto) 2.dp else 3.dp)
+      ) {
+        if (valor.isEmpty() && dica.isNotEmpty()) {
+          Text(dica, color = Cor.placeholder, fontSize = if (compacto) 13.sp else 14.sp)
+        }
+        BasicTextField(
+          value = valor,
+          onValueChange = aoMudar,
+          singleLine = true,
+          interactionSource = fonte,
+          textStyle = LocalTextStyle.current.copy(
+            color = Cor.text,
+            fontSize = if (compacto) 13.sp else 14.sp
+          ),
+          cursorBrush = SolidColor(Cor.accent),
+          visualTransformation =
+            if (senha && !mostrarSenha) PasswordVisualTransformation() else VisualTransformation.None,
+          keyboardOptions = KeyboardOptions(
+            keyboardType = when {
+              senha -> KeyboardType.Password
+              email -> KeyboardType.Email
+              numero -> KeyboardType.Number
+              else -> KeyboardType.Text
+            },
+            imeAction = acaoDoTeclado
+          ),
+          keyboardActions = KeyboardActions(
+            onDone = { aoEnviar?.invoke() }
+          ),
+          modifier = Modifier.fillMaxWidth()
+        )
       }
-      BasicTextField(
-        value = valor,
-        onValueChange = aoMudar,
-        singleLine = true,
-        interactionSource = fonte,
-        textStyle = LocalTextStyle.current.copy(
-          color = Cor.text,
-          fontSize = if (compacto) 13.sp else 14.sp
-        ),
-        cursorBrush = SolidColor(Cor.accent),
-        visualTransformation =
-          if (senha) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(
-          keyboardType = when {
-            senha -> KeyboardType.Password
-            email -> KeyboardType.Email
-            numero -> KeyboardType.Number
-            else -> KeyboardType.Text
-          },
-          imeAction = acaoDoTeclado
-        ),
-        keyboardActions = KeyboardActions(
-          onDone = { aoEnviar?.invoke() }
-        ),
-        modifier = Modifier.fillMaxWidth()
-      )
+
+      if (senha) {
+        val fonteOlho = remember { MutableInteractionSource() }
+        val focadoOlho by fonteOlho.collectIsFocusedAsState()
+        Box(
+          Modifier
+            .testTag("toggle_password_visibility")
+            .size(if (compacto) 28.dp else 32.dp)
+            .clip(CircleShape)
+            .background(if (focadoOlho) Color(0xFF1A2942) else Color.Transparent)
+            .border(
+              width = if (focadoOlho) 1.5.dp else 0.dp,
+              color = if (focadoOlho) Cor.accent else Color.Transparent,
+              shape = CircleShape
+            )
+            .focusable(interactionSource = fonteOlho)
+            .clickable(interactionSource = fonteOlho, indication = null) {
+              mostrarSenha = !mostrarSenha
+            },
+          contentAlignment = Alignment.Center
+        ) {
+          Icon(
+            imageVector = if (mostrarSenha) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+            contentDescription = if (mostrarSenha) "Ocultar senha" else "Mostrar senha",
+            tint = if (focadoOlho || mostrarSenha) Cor.accent else Cor.muted,
+            modifier = Modifier.size(if (compacto) 17.dp else 19.dp)
+          )
+        }
+      }
     }
   }
 }
@@ -326,4 +384,58 @@ fun Rodinha(modifier: Modifier = Modifier, tamanho: Int = 34) {
     color = Cor.accent,
     strokeWidth = 3.dp
   )
+}
+
+/**
+ * Exibe a logo oficial PNG do titulo vinda do TMDB (estilo Netflix).
+ * Enquanto carrega ou caso o titulo nao tenha logo no TMDB, exibe o nome estilizado em destaque.
+ */
+@Composable
+fun LogoDoTitulo(
+  titulo: String,
+  logoUrl: String?,
+  alturaMaxima: Dp,
+  larguraMaxima: Dp,
+  tamanhoFonteFallback: TextUnit,
+  modifier: Modifier = Modifier,
+  maxLinhasFallback: Int = 2,
+  sombraTexto: Shadow? = null
+) {
+  var carregou by remember(logoUrl) { mutableStateOf(false) }
+  var falhou by remember(logoUrl) { mutableStateOf(false) }
+  val temLogo = !logoUrl.isNullOrBlank() && !falhou
+
+  Box(
+    modifier = modifier,
+    contentAlignment = Alignment.CenterStart
+  ) {
+    if (!temLogo || !carregou) {
+      Text(
+        text = titulo,
+        style = TextStyle(
+          color = Color.White,
+          fontSize = tamanhoFonteFallback,
+          fontWeight = FontWeight.Black,
+          shadow = sombraTexto
+        ),
+        maxLines = maxLinhasFallback,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
+
+    if (temLogo) {
+      AsyncImage(
+        model = logoUrl,
+        contentDescription = titulo,
+        contentScale = ContentScale.Fit,
+        alignment = Alignment.CenterStart,
+        onSuccess = { carregou = true },
+        onError = { falhou = true },
+        modifier = Modifier
+          .width(larguraMaxima)
+          .heightIn(max = alturaMaxima)
+          .alpha(if (carregou) 1f else 0f)
+      )
+    }
+  }
 }
