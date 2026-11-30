@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,7 +51,10 @@ import kotlinx.coroutines.launch
  * Em telas estreitas, empilha numa coluna com rolagem.
  */
 @Composable
-fun TelaLogin(aoEntrar: () -> Unit) {
+fun TelaLogin(
+  aoMudarCarregando: (Boolean) -> Unit = {},
+  aoEntrar: () -> Unit
+) {
   val ctx = LocalContext.current
   val escopo = rememberCoroutineScope()
 
@@ -63,6 +67,19 @@ fun TelaLogin(aoEntrar: () -> Unit) {
   var recado by remember { mutableStateOf<String?>(null) }
   var erro by remember { mutableStateOf(false) }
   var trabalhando by remember { mutableStateOf(false) }
+
+  var jaIniciouEnvio by remember { mutableStateOf(false) }
+
+  LaunchedEffect(trabalhando, esqueci) {
+    val ativo = trabalhando && !esqueci
+    if (ativo) {
+      jaIniciouEnvio = true
+      aoMudarCarregando(true)
+    } else if (jaIniciouEnvio) {
+      jaIniciouEnvio = false
+      aoMudarCarregando(false)
+    }
+  }
 
   fun enviar() {
     if (trabalhando) return

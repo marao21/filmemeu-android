@@ -229,6 +229,7 @@ fun TelaCatalogo(
   buscaAberta: Boolean,
   visivel: Boolean = true,
   sessaoCatalogo: Int = 0,
+  aoMudarCarregamento: (Boolean) -> Unit = {},
   aoTrocarAba: (Int) -> Unit,
   aoAbrirBusca: () -> Unit,
   aoAbrirTitulo: (Item) -> Unit,
@@ -258,6 +259,11 @@ fun TelaCatalogo(
   val carregandoFileiras = remember { mutableStateMapOf<String, Boolean>() }
   var continuar by remember { mutableStateOf<List<Marca>>(emptyList()) }
   var salvos by remember { mutableStateOf<List<Item>>(emptyList()) }
+
+  LaunchedEffect(carregando, fileiras.isEmpty(), aba, recado) {
+    val carregandoInicial = carregando || (fileiras.isEmpty() && aba != ABA_MINHA && recado == null)
+    aoMudarCarregamento(carregandoInicial)
+  }
   var porqueViuTitulo by remember { mutableStateOf<String?>(null) }
   var porqueViuItens by remember { mutableStateOf<List<Item>>(emptyList()) }
   var versaoRetorno by remember { mutableIntStateOf(0) }

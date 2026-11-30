@@ -79,13 +79,21 @@ private val CALHA_DO_LAPIS = 52.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TelaPerfis(aoEscolher: (Perfil) -> Unit, aoSair: () -> Unit) {
+fun TelaPerfis(
+  aoMudarCarregamento: (Boolean) -> Unit = {},
+  aoEscolher: (Perfil) -> Unit,
+  aoSair: () -> Unit
+) {
   val ctx = LocalContext.current
   val escopo = rememberCoroutineScope()
 
   var lista by remember { mutableStateOf<List<Perfil>>(emptyList()) }
   var recado by remember { mutableStateOf<String?>(null) }
   var carregando by remember { mutableStateOf(true) }
+
+  LaunchedEffect(carregando) {
+    aoMudarCarregamento(carregando)
+  }
 
   var editando by remember { mutableStateOf<Perfil?>(null) }
   var criandoNovo by remember { mutableStateOf(false) }
