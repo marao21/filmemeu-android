@@ -97,7 +97,8 @@ object Fontes {
             episodio = episodio,
             url = ver.urlFinal,
             referer = ver.referer,
-            nome = opcao.nome
+            nome = opcao.nome,
+            ehHls = ver.ehHls
           )
         }
       }
@@ -127,7 +128,8 @@ object Fontes {
         "accept" to "*/*",
         "referer" to referer,
         "x-requested-with" to "XMLHttpRequest"
-      )
+      ),
+      usarSonda = true
     )
 
     val opcoes = JSONObject(corpo)
@@ -157,7 +159,7 @@ object Fontes {
       .header("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
       .build()
 
-    Http.cliente.newCall(pedido).execute().use { r ->
+    Http.clienteSonda.newCall(pedido).execute().use { r ->
       if (!r.isSuccessful) return@use emptyList()
       val pagina = r.body?.string() ?: return@use emptyList()
       val refFinal = r.request.url.toString()
@@ -213,7 +215,8 @@ object Fontes {
         "origin" to base,
         "referer" to embed,
         "x-requested-with" to "XMLHttpRequest"
-      )
+      ),
+      usarSonda = true
     )
 
     val json = JSONObject(resposta)
@@ -244,7 +247,7 @@ object Fontes {
       val b = Request.Builder().url(url)
       Http.cabecalhosVideo(referer).forEach { (k, v) -> b.header(k, v) }
 
-      Http.cliente.newCall(b.build()).execute().use { r ->
+      Http.clienteSonda.newCall(b.build()).execute().use { r ->
         if (!r.isSuccessful) {
           return@use ResultadoVerificacao.Invalida("servidor respondeu HTTP ${r.code}")
         }

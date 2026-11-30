@@ -11,8 +11,8 @@ android {
     applicationId = "com.filmemeu.app"
     minSdk = 23
     targetSdk = 36
-    versionCode = 18
-    versionName = "2.7"
+    versionCode = 29
+    versionName = "3.8"
   }
 
   signingConfigs {

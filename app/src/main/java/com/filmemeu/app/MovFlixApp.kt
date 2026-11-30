@@ -29,13 +29,15 @@ class MovFlixApp : Application(), ImageLoaderFactory {
   }
 
   override fun newImageLoader(): ImageLoader {
+    val am = getSystemService(android.app.ActivityManager::class.java)
+    val poucaRam = am?.isLowRamDevice == true
     val dispatcher = Dispatcher().apply {
-      maxRequests = 20
-      maxRequestsPerHost = 10
+      maxRequests = if (poucaRam) 8 else 12
+      maxRequestsPerHost = if (poucaRam) 4 else 6
     }
     val imgHttp = OkHttpClient.Builder()
       .dispatcher(dispatcher)
-      .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+      .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
       .connectTimeout(10, TimeUnit.SECONDS)
       .readTimeout(15, TimeUnit.SECONDS)
       .followRedirects(true)
@@ -52,13 +54,13 @@ class MovFlixApp : Application(), ImageLoaderFactory {
       .okHttpClient(imgHttp)
       .memoryCache {
         MemoryCache.Builder(this)
-          .maxSizePercent(0.18)
+          .maxSizePercent(if (poucaRam) 0.14 else 0.18)
           .build()
       }
       .diskCache {
         DiskCache.Builder()
           .directory(File(cacheDir, "img_cache"))
-          .maxSizeBytes(100L * 1024L * 1024L)
+          .maxSizeBytes(if (poucaRam) 64L * 1024L * 1024L else 100L * 1024L * 1024L)
           .build()
       }
       .bitmapConfig(Bitmap.Config.RGB_565)

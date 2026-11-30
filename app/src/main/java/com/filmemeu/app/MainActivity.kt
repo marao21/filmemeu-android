@@ -28,6 +28,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import com.filmemeu.app.data.Conta
@@ -167,6 +168,15 @@ private fun Casa() {
               enter = { if (catalogoVisivel) FocusRequester.Default else FocusRequester.Cancel }
             }
             .onPreviewKeyEvent { !catalogoVisivel }
+            .pointerInput(catalogoVisivel) {
+              if (!catalogoVisivel) {
+                awaitPointerEventScope {
+                  while (true) {
+                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                  }
+                }
+              }
+            }
         ) {
           TelaCatalogo(
             aba = aba,
@@ -227,13 +237,6 @@ private fun Casa() {
               Modifier
                 .fillMaxSize()
                 .background(Cor.bg)
-                .pointerInput(Unit) {
-                  awaitPointerEventScope {
-                    while (true) {
-                      awaitPointerEvent().changes.forEach { it.consume() }
-                    }
-                  }
-                }
             ) {
               key(item.tipo, item.id, pilhaDetalhe.size) {
                 TelaDetalhe(

@@ -40,9 +40,15 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -50,9 +56,22 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import coil.compose.AsyncImage
+
+/** Identifica dispositivos de TV (TV Box / Google TV / sem tela de toque). */
+@Composable
+fun rememberEhTv(): Boolean {
+  val ctx = LocalContext.current
+  return remember(ctx) {
+    val uiMode = ctx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+    val modoTv = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    val semToque = !ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    modoTv || semToque
+  }
+}
 
 /**
  * As cores do site, uma a uma.
@@ -108,24 +127,26 @@ fun Botao(
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
 
   val fundo = when (jeito) {
-    Jeito.PRIMARIO -> if (focado) Cor.accent else Cor.accentStrong
+    Jeito.PRIMARIO -> if (destaque) Cor.accent else Cor.accentStrong
     Jeito.FANTASMA -> Color.Transparent
-    Jeito.PERIGO -> if (focado) Color(0xFF991B1B) else Color(0xFF7F1D1D)
-    Jeito.COMUM -> if (focado) Cor.line else Cor.bgSoft
+    Jeito.PERIGO -> if (destaque) Color(0xFF991B1B) else Color(0xFF7F1D1D)
+    Jeito.COMUM -> if (destaque) Cor.line else Cor.bgSoft
   }
   val letra = when (jeito) {
     Jeito.PRIMARIO -> Cor.sobreAccent
-    Jeito.FANTASMA -> if (focado) Cor.text else Cor.muted
+    Jeito.FANTASMA -> if (destaque) Cor.text else Cor.muted
     Jeito.PERIGO -> Cor.text
     Jeito.COMUM -> Cor.text
   }
   val borda = when (jeito) {
-    Jeito.PRIMARIO -> if (focado) Cor.accent else Cor.accentStrong
+    Jeito.PRIMARIO -> if (destaque) Cor.accent else Cor.accentStrong
     Jeito.FANTASMA -> Color.Transparent
     Jeito.PERIGO -> Color(0xFF991B1B)
-    Jeito.COMUM -> if (focado) Cor.accentStrong else Cor.lineSoft
+    Jeito.COMUM -> if (destaque) Cor.accentStrong else Cor.lineSoft
   }
 
   Box(
@@ -133,6 +154,7 @@ fun Botao(
       .alpha(if (ligado) 1f else 0.55f)
       .border(1.dp, borda, raio8)
       .background(fundo, raio8)
+      .hoverable(enabled = ligado, interactionSource = fonte)
       .focusable(enabled = ligado, interactionSource = fonte)
       .clickable(enabled = ligado, interactionSource = fonte, indication = null) { aoTocar() }
       .padding(
@@ -151,7 +173,7 @@ fun Botao(
   }
 }
 
-/** O `link-button` do site: texto puro que se acende ao receber o foco. */
+/** O `link-button` do site: texto puro que se acende ao receber o foco ou hover. */
 @Composable
 fun BotaoTexto(
   texto: String,
@@ -161,11 +183,13 @@ fun BotaoTexto(
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
   Text(
     texto,
-    color = if (focado) Cor.text else Cor.muted,
+    color = if (focado || hovered) Cor.text else Cor.muted,
     fontSize = tamanho.sp,
     modifier = modifier
+      .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() }
       .padding(vertical = 6.dp, horizontal = 4.dp)
@@ -315,11 +339,14 @@ fun Ficha(
   aoTocar: () -> Unit
 ) {
   val fonte = remember { MutableInteractionSource() }
-  val focada by fonte.collectIsFocusedAsState()
+  val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val focada = focado || hovered
   Box(
     modifier
       .border(1.dp, if (ligada || focada) Cor.accentStrong else Cor.lineSoft, raioPilula)
       .background(if (ligada) Cor.accentStrong else Cor.bgSoft, raioPilula)
+      .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() }
       .padding(horizontal = 14.dp, vertical = 7.dp)
@@ -354,12 +381,15 @@ fun Abas(
   ) {
     nomes.forEachIndexed { i, nome ->
       val fonte = remember(i) { MutableInteractionSource() }
-      val focada by fonte.collectIsFocusedAsState()
+      val focado by fonte.collectIsFocusedAsState()
+      val hovered by fonte.collectIsHoveredAsState()
+      val focada = focado || hovered
       val ligada = i == escolhida
       Box(
         Modifier
           .background(if (ligada) Cor.line else Color.Transparent, raio8)
           .border(1.dp, if (focada) Cor.accentStrong else Color.Transparent, raio8)
+          .hoverable(interactionSource = fonte)
           .focusable(interactionSource = fonte)
           .clickable(interactionSource = fonte, indication = null) { aoEscolher(i) }
           .padding(horizontal = 12.dp, vertical = 8.dp)

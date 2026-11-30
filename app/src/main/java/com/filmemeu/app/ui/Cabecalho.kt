@@ -5,8 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,11 +41,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -66,6 +72,7 @@ fun CabecalhoMovFlix(
   abaSelecionada: Int,
   buscaAberta: Boolean,
   compacto: Boolean,
+  retrato: Boolean = false,
   aoAbrirBusca: () -> Unit,
   aoTrocarAba: (Int) -> Unit,
   aoTrocarPerfil: () -> Unit,
@@ -78,6 +85,8 @@ fun CabecalhoMovFlix(
   var menuAberto by remember { mutableStateOf(false) }
   val p = Conta.perfil
   val tamAvatar = if (compacto) 34 else 40
+  val inputMode = LocalInputModeManager.current
+  val focusManager = LocalFocusManager.current
 
   // FocusRequesters fixos e permanentes por botao para nunca perder o foco durante recomposicoes.
   val focoAvatar = remember { FocusRequester() }
@@ -98,10 +107,12 @@ fun CabecalhoMovFlix(
     }
   }
 
-  fun tratarSetaHorizontal(
+  fun tratarNavegacaoCabecalho(
     evKey: Key,
     esquerda: FocusRequester?,
-    direita: FocusRequester?
+    direita: FocusRequester?,
+    cima: FocusRequester? = null,
+    baixo: FocusRequester? = null
   ): Boolean {
     return when (evKey) {
       Key.DirectionLeft -> {
@@ -118,10 +129,18 @@ fun CabecalhoMovFlix(
         }
         true
       }
-      Key.DirectionUp -> true
+      Key.DirectionUp -> {
+        if (cima != null) {
+          runCatching { cima.requestFocus() }
+        }
+        true
+      }
       Key.DirectionDown -> {
         if (menuAberto) {
           runCatching { focoTrocarPerfil.requestFocus() }
+          true
+        } else if (baixo != null) {
+          runCatching { baixo.requestFocus() }
           true
         } else {
           aoDescerDoCabecalho?.invoke() == true
@@ -135,7 +154,9 @@ fun CabecalhoMovFlix(
     Modifier
       .fillMaxWidth()
       .onFocusChanged { estado ->
-        if (estado.hasFocus) aoFocarCabecalho()
+        if (estado.hasFocus && inputMode.inputMode != InputMode.Touch) {
+          aoFocarCabecalho()
+        }
       }
       .background(
         Brush.verticalGradient(listOf(Color(0xFF0A1120), Color(0xEE0F172A)))
@@ -145,122 +166,263 @@ fun CabecalhoMovFlix(
         vertical = if (compacto) 8.dp else 12.dp
       )
   ) {
-    Row(
-      Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      // Avatar do perfil no canto esquerdo, conectado diretamente a Lupa pela seta direita.
-      val fonteAvatar = remember { MutableInteractionSource() }
-      val focadoAvatar by fonteAvatar.collectIsFocusedAsState()
-      Box(
-        Modifier
-          .testTag("profile_menu_button")
-          .focusRequester(focoAvatar)
-          .onPreviewKeyEvent { ev ->
-            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            tratarSetaHorizontal(ev.key, esquerda = null, direita = focoLupa)
-          }
-          .border(
-            width = if (focadoAvatar || menuAberto) 2.5.dp else 1.dp,
-            color = when {
-              focadoAvatar -> Color.White
-              menuAberto -> Cor.accent
-              else -> Cor.lineSoft
-            },
-            shape = RoundedCornerShape(10.dp)
-          )
-          .clip(RoundedCornerShape(10.dp))
-          .focusable(interactionSource = fonteAvatar)
-          .clickable(interactionSource = fonteAvatar, indication = null) {
-            menuAberto = !menuAberto
-          }
-          .padding(2.dp)
+    if (retrato) {
+      // Layout smartphone retrato: linha superior (Avatar | MovFlix | Busca) e abas abaixo sem corte.
+      Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
       ) {
-        Cara(p?.figura ?: "sorriso", p?.cor ?: "#38bdf8", tamAvatar)
+        val fonteAvatar = remember { MutableInteractionSource() }
+        val focadoAvatar by fonteAvatar.collectIsFocusedAsState()
+        val hoverAvatar by fonteAvatar.collectIsHoveredAsState()
+        val destaqueAvatar = focadoAvatar || hoverAvatar
+        Box(
+          Modifier
+            .testTag("profile_menu_button")
+            .focusRequester(focoAvatar)
+            .onPreviewKeyEvent { ev ->
+              if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+              tratarNavegacaoCabecalho(
+                ev.key,
+                esquerda = null,
+                direita = focoLupa,
+                baixo = focosAbas[0]
+              )
+            }
+            .border(
+              width = if (destaqueAvatar || menuAberto) 2.5.dp else 1.dp,
+              color = when {
+                destaqueAvatar -> Color.White
+                menuAberto -> Cor.accent
+                else -> Cor.lineSoft
+              },
+              shape = RoundedCornerShape(10.dp)
+            )
+            .clip(RoundedCornerShape(10.dp))
+            .hoverable(interactionSource = fonteAvatar)
+            .focusable(interactionSource = fonteAvatar)
+            .clickable(interactionSource = fonteAvatar, indication = null) {
+              if (inputMode.inputMode == InputMode.Touch) focusManager.clearFocus()
+              menuAberto = !menuAberto
+            }
+            .padding(2.dp)
+        ) {
+          Cara(p?.figura ?: "sorriso", p?.cor ?: "#38bdf8", tamAvatar)
+        }
+
+        NomeMovFlix(tamanho = 20)
+
+        BotaoLupa(
+          ativa = buscaAberta,
+          compacto = true,
+          modifier = Modifier
+            .focusRequester(focoLupa)
+            .onPreviewKeyEvent { ev ->
+              if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+              tratarNavegacaoCabecalho(
+                ev.key,
+                esquerda = focoAvatar,
+                direita = null,
+                baixo = focoMinha
+              )
+            },
+          aoTocar = {
+            if (inputMode.inputMode == InputMode.Touch) focusManager.clearFocus()
+            menuAberto = false
+            aoAbrirBusca()
+          }
+        )
       }
 
-      // Centro: lupa + abas principais + divisor + Minha MovFlix
-      Box(
+      Spacer(Modifier.height(8.dp))
+
+      Row(
         Modifier
-          .weight(1f)
-          .padding(horizontal = if (compacto) 8.dp else 16.dp),
-        contentAlignment = Alignment.Center
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
       ) {
-        Row(
-          Modifier.horizontalScroll(rememberScrollState()),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(if (compacto) 4.dp else 8.dp)
-        ) {
-          BotaoLupa(
-            ativa = buscaAberta,
-            compacto = compacto,
-            modifier = Modifier
-              .focusRequester(focoLupa)
-              .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                tratarSetaHorizontal(ev.key, esquerda = focoAvatar, direita = focosAbas[0])
-              },
-            aoTocar = {
-              menuAberto = false
-              aoAbrirBusca()
-            }
-          )
-
-          ABAS_PRINCIPAIS.forEachIndexed { indice, nome ->
-            val selecionada = !buscaAberta && abaSelecionada == indice
-            val reqEsquerda = if (indice == 0) focoLupa else focosAbas[indice - 1]
-            val reqDireita = if (indice == ABAS_PRINCIPAIS.lastIndex) focoMinha else focosAbas[indice + 1]
-            BotaoAbaWeb(
-              texto = nome,
-              selecionada = selecionada,
-              compacto = compacto,
-              destaquePilula = false,
-              trocarAoFocar = trocarAbaAoFocar,
-              modifier = Modifier
-                .focusRequester(focosAbas[indice])
-                .onPreviewKeyEvent { ev ->
-                  if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                  tratarSetaHorizontal(ev.key, esquerda = reqEsquerda, direita = reqDireita)
-                },
-              aoTocar = {
-                menuAberto = false
-                aoTrocarAba(indice)
-              }
-            )
-          }
-
-          // Divisor vertical fino antes de "Minha MovFlix", igual ao web.
-          Box(
-            Modifier
-              .padding(horizontal = if (compacto) 4.dp else 8.dp)
-              .width(1.dp)
-              .height(if (compacto) 18.dp else 22.dp)
-              .background(Cor.lineSoft)
-          )
-
-          val minhaAtiva = !buscaAberta && abaSelecionada == ABA_MINHA
+        ABAS_PRINCIPAIS.forEachIndexed { indice, nome ->
+          val selecionada = !buscaAberta && abaSelecionada == indice
+          val reqEsquerda = if (indice == 0) null else focosAbas[indice - 1]
+          val reqDireita = if (indice == ABAS_PRINCIPAIS.lastIndex) focoMinha else focosAbas[indice + 1]
           BotaoAbaWeb(
-            texto = "Minha MovFlix",
-            selecionada = minhaAtiva,
-            compacto = compacto,
-            destaquePilula = true,
+            texto = nome,
+            selecionada = selecionada,
+            compacto = true,
+            destaquePilula = false,
             trocarAoFocar = trocarAbaAoFocar,
             modifier = Modifier
-              .focusRequester(focoMinha)
+              .focusRequester(focosAbas[indice])
               .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                tratarSetaHorizontal(ev.key, esquerda = focosAbas.last(), direita = null)
+                tratarNavegacaoCabecalho(
+                  ev.key,
+                  esquerda = reqEsquerda,
+                  direita = reqDireita,
+                  cima = focoAvatar
+                )
               },
             aoTocar = {
+              if (inputMode.inputMode == InputMode.Touch) focusManager.clearFocus()
               menuAberto = false
-              aoTrocarAba(ABA_MINHA)
+              aoTrocarAba(indice)
             }
           )
         }
-      }
 
-      if (!compacto) {
-        Spacer(Modifier.width((tamAvatar + 6).dp))
+        val minhaAtiva = !buscaAberta && abaSelecionada == ABA_MINHA
+        BotaoAbaWeb(
+          texto = "Minha MovFlix",
+          selecionada = minhaAtiva,
+          compacto = true,
+          destaquePilula = true,
+          trocarAoFocar = trocarAbaAoFocar,
+          modifier = Modifier
+            .focusRequester(focoMinha)
+            .onPreviewKeyEvent { ev ->
+              if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+              tratarNavegacaoCabecalho(
+                ev.key,
+                esquerda = focosAbas.last(),
+                direita = null,
+                cima = focoLupa
+              )
+            },
+          aoTocar = {
+            if (inputMode.inputMode == InputMode.Touch) focusManager.clearFocus()
+            menuAberto = false
+            aoTrocarAba(ABA_MINHA)
+          }
+        )
+      }
+    } else {
+      Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        // Avatar do perfil no canto esquerdo, conectado diretamente a Lupa pela seta direita.
+        val fonteAvatar = remember { MutableInteractionSource() }
+        val focadoAvatar by fonteAvatar.collectIsFocusedAsState()
+        val hoverAvatar by fonteAvatar.collectIsHoveredAsState()
+        val destaqueAvatar = focadoAvatar || hoverAvatar
+        Box(
+          Modifier
+            .testTag("profile_menu_button")
+            .focusRequester(focoAvatar)
+            .onPreviewKeyEvent { ev ->
+              if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+              tratarNavegacaoCabecalho(ev.key, esquerda = null, direita = focoLupa)
+            }
+            .border(
+              width = if (destaqueAvatar || menuAberto) 2.5.dp else 1.dp,
+              color = when {
+                destaqueAvatar -> Color.White
+                menuAberto -> Cor.accent
+                else -> Cor.lineSoft
+              },
+              shape = RoundedCornerShape(10.dp)
+            )
+            .clip(RoundedCornerShape(10.dp))
+            .hoverable(interactionSource = fonteAvatar)
+            .focusable(interactionSource = fonteAvatar)
+            .clickable(interactionSource = fonteAvatar, indication = null) {
+              if (inputMode.inputMode == InputMode.Touch) focusManager.clearFocus()
+              menuAberto = !menuAberto
+            }
+            .padding(2.dp)
+        ) {
+          Cara(p?.figura ?: "sorriso", p?.cor ?: "#38bdf8", tamAvatar)
+        }
+
+        // Centro: lupa + abas principais + divisor + Minha MovFlix
+        Box(
+          Modifier
+            .weight(1f)
+            .padding(horizontal = if (compacto) 8.dp else 16.dp),
+          contentAlignment = Alignment.Center
+        ) {
+          Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compacto) 4.dp else 8.dp)
+          ) {
+            BotaoLupa(
+              ativa = buscaAberta,
+              compacto = compacto,
+              modifier = Modifier
+                .focusRequester(focoLupa)
+                .onPreviewKeyEvent { ev ->
+                  if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                  tratarNavegacaoCabecalho(ev.key, esquerda = focoAvatar, direita = focosAbas[0])
+                },
+              aoTocar = {
+                if (inputMode.inputMode == InputMode.Touch) focusManager.clearFocus()
+                menuAberto = false
+                aoAbrirBusca()
+              }
+            )
+
+            ABAS_PRINCIPAIS.forEachIndexed { indice, nome ->
+              val selecionada = !buscaAberta && abaSelecionada == indice
+              val reqEsquerda = if (indice == 0) focoLupa else focosAbas[indice - 1]
+              val reqDireita = if (indice == ABAS_PRINCIPAIS.lastIndex) focoMinha else focosAbas[indice + 1]
+              BotaoAbaWeb(
+                texto = nome,
+                selecionada = selecionada,
+                compacto = compacto,
+                destaquePilula = false,
+                trocarAoFocar = trocarAbaAoFocar,
+                modifier = Modifier
+                  .focusRequester(focosAbas[indice])
+                  .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    tratarNavegacaoCabecalho(ev.key, esquerda = reqEsquerda, direita = reqDireita)
+                  },
+                aoTocar = {
+                  if (inputMode.inputMode == InputMode.Touch) focusManager.clearFocus()
+                  menuAberto = false
+                  aoTrocarAba(indice)
+                }
+              )
+            }
+
+            // Divisor vertical fino antes de "Minha MovFlix", igual ao web.
+            Box(
+              Modifier
+                .padding(horizontal = if (compacto) 4.dp else 8.dp)
+                .width(1.dp)
+                .height(if (compacto) 18.dp else 22.dp)
+                .background(Cor.lineSoft)
+            )
+
+            val minhaAtiva = !buscaAberta && abaSelecionada == ABA_MINHA
+            BotaoAbaWeb(
+              texto = "Minha MovFlix",
+              selecionada = minhaAtiva,
+              compacto = compacto,
+              destaquePilula = true,
+              trocarAoFocar = trocarAbaAoFocar,
+              modifier = Modifier
+                .focusRequester(focoMinha)
+                .onPreviewKeyEvent { ev ->
+                  if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                  tratarNavegacaoCabecalho(ev.key, esquerda = focosAbas.last(), direita = null)
+                },
+              aoTocar = {
+                if (inputMode.inputMode == InputMode.Touch) focusManager.clearFocus()
+                menuAberto = false
+                aoTrocarAba(ABA_MINHA)
+              }
+            )
+          }
+        }
+
+        if (!compacto) {
+          Spacer(Modifier.width((tamAvatar + 6).dp))
+        }
       }
     }
 
@@ -350,7 +512,9 @@ private fun BotaoLupa(
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
-  val tam = if (compacto) 34.dp else 38.dp
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
+  val tam = if (compacto) 36.dp else 38.dp
   Box(
     modifier
       .testTag("header_search_button")
@@ -358,20 +522,21 @@ private fun BotaoLupa(
       .clip(CircleShape)
       .background(
         when {
-          focado -> Color(0xFF1D3557)
+          destaque -> Color(0xFF1D3557)
           ativa -> Cor.line
           else -> Color.Transparent
         }
       )
       .border(
-        width = if (focado) 2.5.dp else if (ativa) 1.5.dp else 0.dp,
+        width = if (destaque) 2.5.dp else if (ativa) 1.5.dp else 0.dp,
         color = when {
-          focado -> Color.White
+          destaque -> Color.White
           ativa -> Cor.accent
           else -> Color.Transparent
         },
         shape = CircleShape
       )
+      .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() },
     contentAlignment = Alignment.Center
@@ -379,7 +544,7 @@ private fun BotaoLupa(
     Icon(
       imageVector = Icons.Rounded.Search,
       contentDescription = "Buscar",
-      tint = if (ativa || focado) Cor.accent else Cor.text,
+      tint = if (ativa || destaque) Cor.accent else Cor.text,
       modifier = Modifier.size(if (compacto) 18.dp else 20.dp)
     )
   }
@@ -397,15 +562,20 @@ private fun BotaoAbaWeb(
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focada by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focada || hovered
+  val inputMode = LocalInputModeManager.current
+  val aoTocarAtual by rememberUpdatedState(aoTocar)
+  val selecionadaAtual by rememberUpdatedState(selecionada)
 
-  // Atualiza a pagina automaticamente ao passar o foco pelos botoes do cabecalho.
-  LaunchedEffect(focada, trocarAoFocar, selecionada) {
-    if (focada && trocarAoFocar && !selecionada) {
-      aoTocar()
+  // Atualiza a pagina automaticamente apenas quando o foco do D-pad/teclado entra nesta aba.
+  LaunchedEffect(focada, trocarAoFocar) {
+    if (focada && trocarAoFocar && !selecionadaAtual && inputMode.inputMode != InputMode.Touch) {
+      aoTocarAtual()
     }
   }
 
-  val mostrarFundoPilula = selecionada || focada
+  val mostrarFundoPilula = selecionada || destaque
 
   Box(
     modifier
@@ -419,27 +589,28 @@ private fun BotaoAbaWeb(
         }
       )
       .border(
-        width = if (focada) 2.dp else if (destaquePilula && selecionada) 1.5.dp else 0.dp,
+        width = if (destaque) 2.dp else if (destaquePilula && selecionada) 1.5.dp else 0.dp,
         color = when {
-          focada -> Color.White
+          destaque -> Color.White
           destaquePilula && selecionada -> Cor.accent
           else -> Color.Transparent
         },
         shape = raioPilula
       )
+      .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() }
       .padding(
         horizontal = if (compacto) 12.dp else 16.dp,
-        vertical = if (compacto) 6.dp else 8.dp
+        vertical = if (compacto) 7.dp else 8.dp
       ),
     contentAlignment = Alignment.Center
   ) {
     Text(
       texto,
-      color = if (selecionada || focada) Cor.text else Cor.muted,
+      color = if (selecionada || destaque) Cor.text else Cor.muted,
       fontSize = if (compacto) 13.sp else 14.sp,
-      fontWeight = if (selecionada || focada) FontWeight.Bold else FontWeight.Medium,
+      fontWeight = if (selecionada || destaque) FontWeight.Bold else FontWeight.Medium,
       maxLines = 1
     )
   }

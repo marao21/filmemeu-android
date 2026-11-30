@@ -55,6 +55,15 @@ data class Episodio(
   val duracaoMin: Int?
 )
 
+data class TrailerInfo(
+  val key: String,
+  val titulo: String,
+  val tipo: String,
+  val emPortugues: Boolean,
+  val dublado: Boolean,
+  val legendado: Boolean
+)
+
 /** Classificacao indicativa brasileira exibida ao iniciar o video (ex: A16 · violencia, violencia sexual). */
 data class ClassificacaoIndicativa(
   val selo: String,
@@ -110,7 +119,8 @@ data class Fonte(
   val episodio: Int,
   val url: String,
   val referer: String? = null,
-  val nome: String? = null
+  val nome: String? = null,
+  val ehHls: Boolean = true
 ) {
   val chave: String get() = chaveDe(tipo, id, temporada, episodio)
 

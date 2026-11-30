@@ -43,6 +43,31 @@ object Http {
     .followRedirects(true)
     .build()
 
+  /** Cliente dedicado exclusivamente ao ExoPlayer para evitar disputa com capa/catalogo e tentar reconectar em quedas. */
+  val clienteVideo: OkHttpClient = OkHttpClient.Builder()
+    .dispatcher(
+      Dispatcher().apply {
+        maxRequests = 16
+        maxRequestsPerHost = 6
+      }
+    )
+    .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .readTimeout(25, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(true)
+    .followRedirects(true)
+    .followSslRedirects(true)
+    .build()
+
+  /** Cliente rapido para testar espelhos de video sem travar por 25s em servidores lentos. */
+  val clienteSonda: OkHttpClient = OkHttpClient.Builder()
+    .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+    .connectTimeout(6, TimeUnit.SECONDS)
+    .readTimeout(8, TimeUnit.SECONDS)
+    .followRedirects(true)
+    .followSslRedirects(true)
+    .build()
+
   fun originDe(referer: String?): String? {
     if (referer.isNullOrBlank()) return null
     return try {
@@ -77,9 +102,14 @@ object Http {
     return b.build()
   }
 
-  suspend fun texto(url: String, cabecalhos: Map<String, String> = emptyMap()): String =
+  suspend fun texto(
+    url: String,
+    cabecalhos: Map<String, String> = emptyMap(),
+    usarSonda: Boolean = false
+  ): String =
     withContext(Dispatchers.IO) {
-      cliente.newCall(pedido(url, cabecalhos)).execute().use { r ->
+      val alvo = if (usarSonda) clienteSonda else cliente
+      alvo.newCall(pedido(url, cabecalhos)).execute().use { r ->
         val corpo = r.body?.string() ?: ""
         if (!r.isSuccessful) throw HttpErro(r.code, corpo)
         corpo
@@ -96,12 +126,14 @@ object Http {
     url: String,
     corpo: RequestBody,
     cabecalhos: Map<String, String> = emptyMap(),
-    metodo: String = "POST"
+    metodo: String = "POST",
+    usarSonda: Boolean = false
   ): String = withContext(Dispatchers.IO) {
     val b = Request.Builder().url(url).method(metodo, corpo)
       .header("user-agent", UA)
     cabecalhos.forEach { (k, v) -> b.header(k, v) }
-    cliente.newCall(b.build()).execute().use { r ->
+    val alvo = if (usarSonda) clienteSonda else cliente
+    alvo.newCall(b.build()).execute().use { r ->
       val txt = r.body?.string() ?: ""
       if (!r.isSuccessful) throw HttpErro(r.code, txt)
       txt

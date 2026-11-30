@@ -617,14 +617,18 @@ object Tmdb {
     return saida
   }
 
+  private fun ehDublado(nome: String): Boolean =
+    Regex("dublad|dublagem|dobrad|dobragem|dub", RegexOption.IGNORE_CASE).containsMatchIn(nome)
+
+  private fun ehLegendado(nome: String): Boolean =
+    Regex("legendad|legenda|subtitul", RegexOption.IGNORE_CASE).containsMatchIn(nome)
+
   private fun nota(v: JSONObject): Int {
     val nome = v.optString("name")
     val ehPt = v.optString("iso_639_1").lowercase() == "pt"
     val doBrasil = v.optString("iso_3166_1").uppercase() == "BR"
-    val dublado = Regex("dublad|dublagem|dobrad|dobragem|dub", RegexOption.IGNORE_CASE)
-      .containsMatchIn(nome)
-    val legendado = Regex("legendad|legenda|subtitul", RegexOption.IGNORE_CASE)
-      .containsMatchIn(nome)
+    val dublado = ehDublado(nome)
+    val legendado = ehLegendado(nome)
 
     val idioma = if (!ehPt) 1 else if (dublado) 4 else if (legendado) 2 else 3
     val tipo = when (v.optString("type")) {
@@ -636,19 +640,60 @@ object Tmdb {
       (if (v.optBoolean("official")) 1 else 0)
   }
 
-  suspend fun trailer(tipo: Tipo, id: Int): String? {
+  private suspend fun videosYoutube(tipo: Tipo, id: Int): List<JSONObject> {
     val resposta = pedir(
       "/" + tipo.tmdb + "/" + id + "/videos",
       mapOf("include_video_language" to "pt-BR,pt,en"),
       semIdioma = true
     )
-    val arr = resposta.optJSONArray("results") ?: return null
+    val arr = resposta.optJSONArray("results") ?: return emptyList()
+    val vistos = HashSet<String>()
     val videos = ArrayList<JSONObject>()
     for (i in 0 until arr.length()) {
       val v = arr.optJSONObject(i) ?: continue
-      if (v.optString("site") == "YouTube" && v.optString("key").isNotEmpty()) videos.add(v)
+      val key = v.optString("key")
+      if (v.optString("site") == "YouTube" && key.isNotEmpty() && vistos.add(key)) {
+        videos.add(v)
+      }
     }
+    return videos
+  }
+
+  suspend fun trailer(tipo: Tipo, id: Int): String? {
+    val videos = videosYoutube(tipo, id)
     return videos.maxByOrNull { nota(it) }?.optString("key")
+  }
+
+  /**
+   * Lista de 1 a 2 trailers (Trailer ou Teaser) no YouTube, priorizando versoes em portugues.
+   * Quando ha trailers em portugues, retorna apenas eles (ate [limite]); caso contrario,
+   * retorna os melhores trailers disponiveis ou lista vazia se o titulo nao possuir trailer.
+   */
+  suspend fun trailers(tipo: Tipo, id: Int, limite: Int = 2): List<TrailerInfo> {
+    val videos = videosYoutube(tipo, id)
+    val promos = videos.filter {
+      val t = it.optString("type")
+      t.equals("Trailer", ignoreCase = true) || t.equals("Teaser", ignoreCase = true)
+    }
+    if (promos.isEmpty()) return emptyList()
+
+    val emPortugues = promos.filter { it.optString("iso_639_1").equals("pt", ignoreCase = true) }
+    val escolhidos = (if (emPortugues.isNotEmpty()) emPortugues else promos)
+      .sortedByDescending { nota(it) }
+      .take(limite)
+
+    return escolhidos.map { v ->
+      val nome = v.optString("name").ifBlank { "Trailer oficial" }
+      val tipoBruto = v.optString("type")
+      TrailerInfo(
+        key = v.optString("key"),
+        titulo = nome,
+        tipo = if (tipoBruto.equals("Teaser", ignoreCase = true)) "Prévia" else "Trailer",
+        emPortugues = v.optString("iso_639_1").equals("pt", ignoreCase = true),
+        dublado = ehDublado(nome),
+        legendado = ehLegendado(nome)
+      )
+    }
   }
 
   /**

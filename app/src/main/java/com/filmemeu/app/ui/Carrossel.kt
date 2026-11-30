@@ -4,18 +4,22 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -26,6 +30,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -98,6 +106,7 @@ fun CarrosselFocoFixo(
   chaveLinha: String,
   itens: List<Item>,
   compacto: Boolean,
+  retrato: Boolean = false,
   focoLinha: FocusRequester,
   ativo: Boolean = true,
   aoSubirDaLinha: () -> Unit,
@@ -120,6 +129,52 @@ fun CarrosselFocoFixo(
   val aoPrecisarAtual by rememberUpdatedState(aoPrecisarDeMais)
   val aoAbrirAtual by rememberUpdatedState(aoAbrir)
   val aoSegurarAtual by rememberUpdatedState(aoSegurarOk)
+
+  // Em smartphone retrato, usa faixa horizontal fluida com scroll nativo por toque/mouse e suporte a D-pad.
+  if (retrato) {
+    val estadoRow = rememberLazyListState()
+    LaunchedEffect(estadoRow, itens.size) {
+      snapshotFlow { estadoRow.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+        .collect { ultimo ->
+          if (itens.isNotEmpty() && ultimo >= itens.size - 6) {
+            aoPrecisarAtual?.invoke()
+          }
+        }
+    }
+    LazyRow(
+      state = estadoRow,
+      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .onPreviewKeyEvent { evento ->
+          if (evento.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+          when (evento.key) {
+            Key.DirectionUp -> {
+              aoSubirDaLinha(); true
+            }
+            Key.DirectionDown -> {
+              aoDescerDaLinha(); true
+            }
+            else -> false
+          }
+        }
+    ) {
+      itemsIndexed(itens, key = { _, it -> "${it.tipo.chave}_${it.id}" }) { idx, item ->
+        Cartaz(
+          item = item,
+          largura = 112,
+          etiquetaEpisodio = etiquetaEpisodioDe?.invoke(item),
+          progresso = progressoDe?.invoke(item),
+          modifier = if (idx == 0) Modifier.focusRequester(focoLinha) else Modifier,
+          aoSegurar = if (aoSegurarAtual != null) ({ aoSegurarAtual?.invoke(item) }) else null
+        ) {
+          aoAbrirAtual(item)
+        }
+      }
+    }
+    return
+  }
 
   // Mantem a posicao atual na fileira mesmo quando mais paginas sao carregadas no fim.
   var indiceAtivo by remember(chaveLinha) { mutableIntStateOf(0) }
@@ -180,14 +235,15 @@ fun CarrosselFocoFixo(
   }
 
   // Dispara pre-carregamento da proxima pagina antes de chegar no fim da fileira
-  // e aquece apenas os proximos cartoes visiveis para nao pesar em TV Box.
-  LaunchedEffect(chaveLinha, indiceAtivo, itens.size) {
+  // e so aquece os cartoes vizinhos na fileira que esta em foco para poupar CPU da TV Box.
+  LaunchedEffect(chaveLinha, indiceAtivo, itens.size, linhaFocada) {
     val restantes = itens.size - 1 - indiceAtivo
     if (restantes <= 10) {
       aoPrecisarAtual?.invoke()
     }
+    if (!linhaFocada) return@LaunchedEffect
     val loader = ctx.imageLoader
-    val fimPre = (indiceAtivo + 4).coerceAtMost(itens.lastIndex)
+    val fimPre = (indiceAtivo + 2).coerceAtMost(itens.lastIndex)
     for (i in indiceAtivo..fimPre) {
       val it = itens[i]
       it.cartaz?.let { url ->
@@ -204,7 +260,7 @@ fun CarrosselFocoFixo(
           loader.enqueue(
             ImageRequest.Builder(ctx)
               .data(url)
-              .size(640, 360)
+              .size(560, 315)
               .precision(Precision.INEXACT)
               .build()
           )
@@ -330,11 +386,12 @@ fun CarrosselFocoFixo(
             change.consume()
             arrasteAcumulado += dragAmount
             val limiar = passoPx * 0.45f
-            if (arrasteAcumulado <= -limiar && indiceAtivo + 1 < itensAtuais.size) {
-              arrasteAcumulado = 0f
+            while (arrasteAcumulado <= -limiar && indiceAtivo + 1 < itensAtuais.size) {
+              arrasteAcumulado += limiar
               deslizarPara(indiceAtivo + 1)
-            } else if (arrasteAcumulado >= limiar && indiceAtivo > 0) {
-              arrasteAcumulado = 0f
+            }
+            while (arrasteAcumulado >= limiar && indiceAtivo > 0) {
+              arrasteAcumulado -= limiar
               deslizarPara(indiceAtivo - 1)
             }
           }
@@ -348,7 +405,7 @@ fun CarrosselFocoFixo(
     val larguraPrimeiroSlotPx = if (linhaFocada) larguraVagaVisualPx else larguraPosterPx
     val visiveisDireita = ceil(
       ((larguraViewportPx - padHPx - larguraPrimeiroSlotPx) / passoPx).coerceAtLeast(1f)
-    ).toInt() + 2
+    ).toInt() + 1
     val inicioJanela = (idxAtivo - 1).coerceAtLeast(0)
     val fimJanela = (idxAtivo + visiveisDireita).coerceAtMost(itens.lastIndex)
 
@@ -381,20 +438,10 @@ fun CarrosselFocoFixo(
             progresso = progressoDe?.invoke(item),
             progressoSegurar = if (indiceSegurando == idx) progressoSegurar else 0f,
             permiteSegurar = aoSegurarAtual != null,
-            aoIniciarSegurar = { iniciarSegurar(idx) },
-            aoEncerrarSegurar = {
-              val ja = segurouOk
-              cancelarSegurar()
-              segurouOk = false
-              ja
-            },
+            aoSegurarImediato = { aoSegurarAtual?.invoke(item) },
             aoTocar = {
-              if (linhaFocada) {
-                deslizarPara(idx)
-              } else {
-                indiceAtivo = idx
-                aoAbrirAtual(item)
-              }
+              indiceAtivo = idx
+              aoAbrirAtual(item)
             }
           )
         }
@@ -420,13 +467,7 @@ fun CarrosselFocoFixo(
           progresso = progressoDe?.invoke(itemAtivo),
           progressoSegurar = if (indiceSegurando == idxAtivo) progressoSegurar else 0f,
           permiteSegurar = aoSegurarAtual != null,
-          aoIniciarSegurar = { iniciarSegurar(idxAtivo) },
-          aoEncerrarSegurar = {
-            val ja = segurouOk
-            cancelarSegurar()
-            segurouOk = false
-            ja
-          },
+          aoSegurarImediato = { aoSegurarAtual?.invoke(itemAtivo) },
           aoTocar = { aoAbrirAtual(itemAtivo) }
         )
       }
@@ -458,6 +499,7 @@ fun CarrosselFocoFixo(
  * O cartao que ocupa a vaga fixa em foco (escala constante 1.15, estilo Netflix TV):
  * widescreen com trailer automatico com audio + titulo + ★ nota + sinopse e borda ciano.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CartaoVagaFoco(
   item: Item,
@@ -469,28 +511,18 @@ private fun CartaoVagaFoco(
   progresso: Float?,
   progressoSegurar: Float,
   permiteSegurar: Boolean,
-  aoIniciarSegurar: () -> Unit,
-  aoEncerrarSegurar: () -> Boolean,
+  aoSegurarImediato: () -> Unit,
   aoTocar: () -> Unit
 ) {
   val forma = RoundedCornerShape(10.dp)
-  val aoIniciarAtual by rememberUpdatedState(aoIniciarSegurar)
-  val aoEncerrarAtual by rememberUpdatedState(aoEncerrarSegurar)
+  val aoSegurarAtual by rememberUpdatedState(aoSegurarImediato)
   val aoTocarAtual by rememberUpdatedState(aoTocar)
 
   val modInteracao = if (permiteSegurar) {
-    Modifier.pointerInput(permiteSegurar) {
-      detectTapGestures(
-        onPress = {
-          aoIniciarAtual()
-          val soltou = tryAwaitRelease()
-          val jaDisparou = aoEncerrarAtual()
-          if (soltou && !jaDisparou) {
-            aoTocarAtual()
-          }
-        }
-      )
-    }
+    Modifier.combinedClickable(
+      onClick = { aoTocarAtual() },
+      onLongClick = { aoSegurarAtual() }
+    )
   } else {
     Modifier.clickable { aoTocarAtual() }
   }
@@ -515,8 +547,19 @@ private fun CartaoVagaFoco(
         .weight(1f)
         .background(Color(0xFF070C17))
     ) {
+      val ctx = LocalContext.current
+      val fundoUrl = item.fundo ?: item.cartaz
+      val pedidoFundo = remember(fundoUrl) {
+        fundoUrl?.let {
+          ImageRequest.Builder(ctx)
+            .data(it)
+            .size(560, 315)
+            .precision(Precision.INEXACT)
+            .build()
+        }
+      }
       AsyncImage(
-        model = item.fundo ?: item.cartaz,
+        model = pedidoFundo,
         contentDescription = item.titulo,
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Crop
@@ -601,6 +644,7 @@ private fun CartaoVagaFoco(
 }
 
 /** Cartaz vertical padrao exibido nas demais posicoes do carrossel fixo. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CartazSimples(
   item: Item,
@@ -612,36 +656,34 @@ private fun CartazSimples(
   progresso: Float?,
   progressoSegurar: Float = 0f,
   permiteSegurar: Boolean = false,
-  aoIniciarSegurar: () -> Unit = {},
-  aoEncerrarSegurar: () -> Boolean = { false },
+  aoSegurarImediato: () -> Unit = {},
   aoTocar: () -> Unit
 ) {
   val forma = RoundedCornerShape(10.dp)
-  val aoIniciarAtual by rememberUpdatedState(aoIniciarSegurar)
-  val aoEncerrarAtual by rememberUpdatedState(aoEncerrarSegurar)
+  val fonteHover = remember { MutableInteractionSource() }
+  val hovered by fonteHover.collectIsHoveredAsState()
+  val aoSegurarAtual by rememberUpdatedState(aoSegurarImediato)
   val aoTocarAtual by rememberUpdatedState(aoTocar)
 
   val modInteracao = if (permiteSegurar) {
-    Modifier.pointerInput(permiteSegurar) {
-      detectTapGestures(
-        onPress = {
-          aoIniciarAtual()
-          val soltou = tryAwaitRelease()
-          val jaDisparou = aoEncerrarAtual()
-          if (soltou && !jaDisparou) {
-            aoTocarAtual()
-          }
-        }
-      )
-    }
+    Modifier.combinedClickable(
+      interactionSource = fonteHover,
+      indication = null,
+      onClick = { aoTocarAtual() },
+      onLongClick = { aoSegurarAtual() }
+    )
   } else {
-    Modifier.clickable { aoTocarAtual() }
+    Modifier.clickable(
+      interactionSource = fonteHover,
+      indication = null
+    ) { aoTocarAtual() }
   }
 
   Column(
     Modifier
       .width(largura)
       .height(alturaTotal)
+      .hoverable(interactionSource = fonteHover)
       .then(modInteracao)
   ) {
     Box(
@@ -650,15 +692,27 @@ private fun CartazSimples(
         .height(alturaCapa)
         .clip(forma)
         .border(
-          width = if (progressoSegurar > 0f) 2.dp else 0.dp,
-          color = if (progressoSegurar > 0f) Cor.danger else Color.Transparent,
+          width = if (progressoSegurar > 0f || hovered) 2.dp else 0.dp,
+          color = when {
+            progressoSegurar > 0f -> Cor.danger
+            hovered -> Color.White
+            else -> Color.Transparent
+          },
           shape = forma
         )
         .background(Cor.bgSoft)
     ) {
       if (item.cartaz != null) {
+        val ctx = LocalContext.current
+        val pedidoCartaz = remember(item.cartaz) {
+          ImageRequest.Builder(ctx)
+            .data(item.cartaz)
+            .size(260, 390)
+            .precision(Precision.INEXACT)
+            .build()
+        }
         AsyncImage(
-          model = item.cartaz,
+          model = pedidoCartaz,
           contentDescription = item.titulo,
           modifier = Modifier.fillMaxSize(),
           contentScale = ContentScale.Crop
@@ -796,13 +850,16 @@ private fun SetaCarrossel(
   modifier: Modifier = Modifier,
   aoTocar: () -> Unit
 ) {
+  val fonte = remember { MutableInteractionSource() }
+  val hovered by fonte.collectIsHoveredAsState()
   Box(
     modifier
-      .size(30.dp)
+      .size(34.dp)
       .clip(CircleShape)
-      .background(Color(0xB80B1222))
-      .border(1.dp, Color(0x33FFFFFF), CircleShape)
-      .clickable { aoTocar() },
+      .background(if (hovered) Cor.accentStrong else Color(0xC80B1222))
+      .border(1.dp, if (hovered) Color.White else Color(0x44FFFFFF), CircleShape)
+      .hoverable(interactionSource = fonte)
+      .clickable(interactionSource = fonte, indication = null) { aoTocar() },
     contentAlignment = Alignment.Center
   ) {
     Icon(
@@ -813,14 +870,15 @@ private fun SetaCarrossel(
       },
       contentDescription = if (esquerda) "Anterior" else "Próximo",
       tint = Color.White,
-      modifier = Modifier.size(18.dp)
+      modifier = Modifier.size(20.dp)
     )
   }
 }
 
 /**
- * Cartaz padrao para grades (Busca, Categorias/Ver todos e Relacionados na pagina de detalhe).
+ * Cartaz padrao para grades (Busca, Categorias/Ver todos, Relacionados e fileiras em retrato).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Cartaz(
   item: Item,
@@ -829,36 +887,51 @@ fun Cartaz(
   progresso: Float? = null,
   modifier: Modifier = Modifier,
   aoMudarFoco: ((Boolean) -> Unit)? = null,
+  aoSegurar: (() -> Unit)? = null,
   aoTocar: () -> Unit
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
   val forma = RoundedCornerShape(10.dp)
 
   LaunchedEffect(focado) {
     aoMudarFoco?.invoke(focado)
   }
 
+  val modClique = if (aoSegurar != null) {
+    Modifier.combinedClickable(
+      interactionSource = fonte,
+      indication = null,
+      onClick = { aoTocar() },
+      onLongClick = { aoSegurar() }
+    )
+  } else {
+    Modifier.clickable(interactionSource = fonte, indication = null) { aoTocar() }
+  }
+
   Column(
     modifier
       .width(largura.dp)
-      .zIndex(if (focado) 2f else 0f)
+      .zIndex(if (destaque) 2f else 0f)
+      .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
-      .clickable(interactionSource = fonte, indication = null) { aoTocar() }
+      .then(modClique)
   ) {
     Box(
       Modifier
         .fillMaxWidth()
         .aspectRatio(2f / 3f)
         .graphicsLayer {
-          val escala = if (focado) 1.04f else 1f
+          val escala = if (destaque) 1.04f else 1f
           scaleX = escala
           scaleY = escala
         }
         .clip(forma)
         .border(
-          width = if (focado) 3.dp else 0.dp,
-          color = if (focado) Color.White else Color.Transparent,
+          width = if (destaque) 3.dp else 0.dp,
+          color = if (destaque) Color.White else Color.Transparent,
           shape = forma
         )
         .background(Cor.bgSoft)

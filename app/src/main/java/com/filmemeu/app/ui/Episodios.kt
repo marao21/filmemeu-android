@@ -1,6 +1,14 @@
 package com.filmemeu.app.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.view.WindowManager
+import android.webkit.WebView
 import androidx.activity.compose.BackHandler
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,13 +27,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,9 +56,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -48,11 +69,15 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.filmemeu.app.data.Episodio
 import com.filmemeu.app.data.Guardados
@@ -60,6 +85,7 @@ import com.filmemeu.app.data.Item
 import com.filmemeu.app.data.Temporada
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
+import com.filmemeu.app.data.TrailerInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -77,13 +103,14 @@ fun TelaEpisodios(
   episodioInicial: Int,
   recarregarVersao: Int,
   compacto: Boolean,
+  retrato: Boolean = false,
   aoVoltar: () -> Unit,
   aoEscolherEpisodio: (temporada: Int, episodio: Int, posicao: Long) -> Unit
 ) {
-  BackHandler { aoVoltar() }
-
   val ctx = LocalContext.current
   val escopo = rememberCoroutineScope()
+  val ehTv = rememberEhTv()
+  val inputMode = LocalInputModeManager.current
 
   val temporadasValidas = remember(temporadas) {
     if (temporadas.isNotEmpty()) temporadas else listOf(Temporada(1, "Temporada 1", 1))
@@ -98,6 +125,11 @@ fun TelaEpisodios(
 
   val cacheEpisodios = remember(item.id) { mutableStateMapOf<Int, List<Episodio>>() }
   var carregandoEps by remember(item.id) { mutableStateOf(false) }
+  var trailers by remember(item.id) { mutableStateOf<List<TrailerInfo>>(emptyList()) }
+  var trailerAtivo by remember(item.id) { mutableStateOf<TrailerInfo?>(null) }
+  var indiceTrailerRetorno by remember(item.id) { mutableIntStateOf(-1) }
+
+  BackHandler(enabled = trailerAtivo == null) { aoVoltar() }
 
   val estadoListaEps = rememberLazyListState()
   val focosTemporadas = remember(temporadasValidas) {
@@ -108,7 +140,19 @@ fun TelaEpisodios(
   val focosEpisodios = remember(temporadaSelecionada, listaEpisodios.size) {
     List(listaEpisodios.size) { FocusRequester() }
   }
+  val focosTrailers = remember(item.id, trailers.size) {
+    List(trailers.size) { FocusRequester() }
+  }
   var jaFocouInicial by remember(item.id) { mutableStateOf(false) }
+
+  // Busca de 1 a 2 trailers (priorizando portugues) para exibir ao final dos episodios.
+  LaunchedEffect(item.id) {
+    trailers = try {
+      Tmdb.trailers(item.tipo, item.id, limite = 2)
+    } catch (_: Exception) {
+      emptyList()
+    }
+  }
 
   // Carrega os episodios reais da temporada selecionada no TMDB (com fallback numerado).
   LaunchedEffect(item.id, temporadaSelecionada) {
@@ -137,7 +181,7 @@ fun TelaEpisodios(
     carregandoEps = false
   }
 
-  // Ao abrir "Episodios e mais", foca automaticamente no episodio onde a pessoa parou.
+  // Ao abrir "Episodios e mais", rola para o episodio atual e foca apenas na TV Box.
   LaunchedEffect(listaEpisodios.size, temporadaSelecionada) {
     if (!jaFocouInicial && listaEpisodios.isNotEmpty()) {
       jaFocouInicial = true
@@ -145,6 +189,7 @@ fun TelaEpisodios(
         .indexOfFirst { it.temporada == temporadaInicial && it.numero == episodioInicial }
         .takeIf { it >= 0 } ?: 0
       estadoListaEps.scrollToItem(idxAlvo)
+      if (!ehTv || inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
       var focou = false
       repeat(6) {
         if (!focou) {
@@ -202,11 +247,135 @@ fun TelaEpisodios(
         )
     )
 
+    if (retrato) {
+      Column(
+        Modifier
+          .fillMaxSize()
+          .focusProperties { canFocus = trailerAtivo == null }
+          .padding(horizontal = 16.dp, vertical = 12.dp)
+      ) {
+        Row(
+          Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          BotaoVoltarEpisodios(compacto = true) { aoVoltar() }
+          Text(
+            item.titulo.uppercase(),
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Black,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+          )
+        }
+        Spacer(Modifier.height(10.dp))
+        LazyRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          itemsIndexed(temporadasValidas) { idx, t ->
+            val selecionada = t.numero == temporadaSelecionada
+            LinhaTemporada(
+              titulo = if (temporadasValidas.size == 1 && t.nome.isNotBlank() && !t.nome.startsWith("Season", ignoreCase = true)) {
+                t.nome
+              } else {
+                "Temp. ${t.numero}"
+              },
+              quantidade = if (t.episodios == 1) "1 ep." else "${t.episodios} eps.",
+              selecionada = selecionada,
+              compacto = true,
+              preencherLargura = false,
+              modifier = Modifier.focusRequester(focosTemporadas[idx]),
+              aoFocar = {
+                if (inputMode.inputMode != InputMode.Touch && temporadaSelecionada != t.numero) {
+                  temporadaSelecionada = t.numero
+                  escopo.launch { estadoListaEps.scrollToItem(0) }
+                }
+              },
+              aoClicar = {
+                temporadaSelecionada = t.numero
+                escopo.launch { estadoListaEps.scrollToItem(0) }
+              }
+            )
+          }
+        }
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+          if (carregandoEps && listaEpisodios.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+              Rodinha()
+            }
+          } else {
+            LazyColumn(
+              state = estadoListaEps,
+              verticalArrangement = Arrangement.spacedBy(12.dp),
+              contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
+              modifier = Modifier.fillMaxSize()
+            ) {
+              itemsIndexed(
+                listaEpisodios,
+                key = { _, ep -> "${ep.temporada}_${ep.numero}" }
+              ) { idx, ep ->
+                val progresso = remember(recarregarVersao, ep.temporada, ep.numero) {
+                  Guardados.progressoEpisodio(ctx, item.tipo, item.id, ep.temporada, ep.numero)
+                }
+                CartaoEpisodioNetflix(
+                  episodio = ep,
+                  imagemFallback = item.fundo ?: item.cartaz,
+                  progresso = progresso,
+                  compacto = true,
+                  modifier = if (idx < focosEpisodios.size) {
+                    Modifier.focusRequester(focosEpisodios[idx])
+                  } else {
+                    Modifier
+                  }
+                ) {
+                  val pos = Guardados.posicaoDe(ctx, item.tipo, item.id, ep.temporada, ep.numero)
+                  aoEscolherEpisodio(ep.temporada, ep.numero, pos)
+                }
+              }
+
+              if (listaEpisodios.isNotEmpty() && trailers.isNotEmpty()) {
+                item(key = "cabecalho_trailers") {
+                  CabecalhoTrailersEpisodios(
+                    temPortugues = trailers.any { it.emPortugues },
+                    compacto = true
+                  )
+                }
+
+                itemsIndexed(
+                  trailers,
+                  key = { _, t -> "trailer_${t.key}" }
+                ) { idx, t ->
+                  CartaoTrailerEpisodios(
+                    indice = idx,
+                    trailer = t,
+                    imagemFallback = item.fundo ?: item.cartaz,
+                    compacto = true,
+                    modifier = if (idx < focosTrailers.size) {
+                      Modifier.focusRequester(focosTrailers[idx])
+                    } else {
+                      Modifier
+                    }
+                  ) {
+                    indiceTrailerRetorno = idx
+                    trailerAtivo = t
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
     Row(
       Modifier
         .fillMaxSize()
+        .focusProperties { canFocus = trailerAtivo == null }
         .padding(
-          horizontal = if (compacto) 16.dp else 32.dp,
+          horizontal = if (compacto) 20.dp else 32.dp,
           vertical = if (compacto) 12.dp else 24.dp
         ),
       horizontalArrangement = Arrangement.spacedBy(if (compacto) 18.dp else 32.dp)
@@ -318,7 +487,7 @@ fun TelaEpisodios(
           LazyColumn(
             state = estadoListaEps,
             verticalArrangement = Arrangement.spacedBy(if (compacto) 12.dp else 16.dp),
-            contentPadding = PaddingValues(vertical = 4.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
             modifier = Modifier
               .fillMaxSize()
               .onPreviewKeyEvent { evento ->
@@ -352,9 +521,59 @@ fun TelaEpisodios(
                 aoEscolherEpisodio(ep.temporada, ep.numero, pos)
               }
             }
+
+            if (listaEpisodios.isNotEmpty() && trailers.isNotEmpty()) {
+              item(key = "cabecalho_trailers") {
+                CabecalhoTrailersEpisodios(
+                  temPortugues = trailers.any { it.emPortugues },
+                  compacto = compacto
+                )
+              }
+
+              itemsIndexed(
+                trailers,
+                key = { _, t -> "trailer_${t.key}" }
+              ) { idx, t ->
+                CartaoTrailerEpisodios(
+                  indice = idx,
+                  trailer = t,
+                  imagemFallback = item.fundo ?: item.cartaz,
+                  compacto = compacto,
+                  modifier = if (idx < focosTrailers.size) {
+                    Modifier.focusRequester(focosTrailers[idx])
+                  } else {
+                    Modifier
+                  }
+                ) {
+                  indiceTrailerRetorno = idx
+                  trailerAtivo = t
+                }
+              }
+            }
           }
         }
       }
+    }
+    }
+
+    val ativo = trailerAtivo
+    if (ativo != null) {
+      OverlayTrailerEpisodio(
+        trailer = ativo,
+        tituloSerie = item.titulo,
+        fundoFallback = item.fundo ?: item.cartaz,
+        compacto = compacto,
+        aoFechar = {
+          trailerAtivo = null
+          val idxRetorno = indiceTrailerRetorno
+          if (idxRetorno in focosTrailers.indices) {
+            escopo.launch {
+              delay(36)
+              runCatching { focosTrailers[idxRetorno].requestFocus() }
+            }
+          }
+        }
+      )
     }
   }
 }
@@ -365,6 +584,7 @@ private fun LinhaTemporada(
   quantidade: String,
   selecionada: Boolean,
   compacto: Boolean,
+  preencherLargura: Boolean = true,
   modifier: Modifier = Modifier,
   aoFocar: () -> Unit,
   aoClicar: () -> Unit
@@ -379,7 +599,7 @@ private fun LinhaTemporada(
   val forma = RoundedCornerShape(999.dp)
   Row(
     modifier
-      .fillMaxWidth()
+      .then(if (preencherLargura) Modifier.fillMaxWidth() else Modifier)
       .testTag("season_row_${titulo.lowercase()}")
       .clip(forma)
       .background(
@@ -414,7 +634,7 @@ private fun LinhaTemporada(
       fontWeight = if (focada || selecionada) FontWeight.Bold else FontWeight.Medium,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.weight(1f)
+      modifier = if (preencherLargura) Modifier.weight(1f) else Modifier
     )
     Spacer(Modifier.width(8.dp))
     Text(
@@ -558,12 +778,440 @@ private fun CartaoEpisodioNetflix(
 }
 
 @Composable
-private fun BotaoVoltarEpisodios(compacto: Boolean, aoTocar: () -> Unit) {
+private fun CabecalhoTrailersEpisodios(temPortugues: Boolean, compacto: Boolean) {
+  Column(
+    Modifier
+      .fillMaxWidth()
+      .padding(top = if (compacto) 6.dp else 10.dp)
+  ) {
+    Box(
+      Modifier
+        .fillMaxWidth()
+        .height(1.dp)
+        .background(Color(0x22FFFFFF))
+    )
+    Spacer(Modifier.height(if (compacto) 10.dp else 14.dp))
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      Text(
+        "Trailers",
+        color = Color.White,
+        fontSize = if (compacto) 15.sp else 18.sp,
+        fontWeight = FontWeight.Bold
+      )
+      if (temPortugues) {
+        Box(
+          Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Cor.accent.copy(alpha = 0.22f))
+            .border(1.dp, Cor.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+          Text(
+            "Português",
+            color = Color(0xFF93C5FD),
+            fontSize = if (compacto) 10.sp else 11.5.sp,
+            fontWeight = FontWeight.SemiBold
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CartaoTrailerEpisodios(
+  indice: Int,
+  trailer: TrailerInfo,
+  imagemFallback: String?,
+  compacto: Boolean,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val formaThumb = RoundedCornerShape(8.dp)
+  val formaLinha = RoundedCornerShape(10.dp)
+  val larguraThumb = if (compacto) 152.dp else 214.dp
+  val thumbUrl = remember(trailer.key) {
+    "https://img.youtube.com/vi/${trailer.key}/mqdefault.jpg"
+  }
+  val subtituloIdioma = remember(trailer) {
+    buildString {
+      append(if (trailer.emPortugues) "Português" else "Áudio original")
+      if (trailer.dublado) append(" · Dublado")
+      else if (trailer.legendado) append(" · Legendado")
+    }
+  }
+
+  Row(
+    modifier
+      .fillMaxWidth()
+      .testTag("trailer_card_${indice + 1}")
+      .clip(formaLinha)
+      .background(if (focado) Color(0x22FFFFFF) else Color.Transparent)
+      .focusable(interactionSource = fonte)
+      .clickable(interactionSource = fonte, indication = null) { aoTocar() }
+      .padding(if (compacto) 5.dp else 7.dp),
+    verticalAlignment = Alignment.Top,
+    horizontalArrangement = Arrangement.spacedBy(if (compacto) 12.dp else 16.dp)
+  ) {
+    Box(
+      Modifier
+        .width(larguraThumb)
+        .aspectRatio(16f / 9f)
+        .clip(formaThumb)
+        .background(Color(0xFF111A2E))
+        .border(
+          width = if (focado) 2.5.dp else 1.dp,
+          color = if (focado) Color.White else Color(0x28FFFFFF),
+          shape = formaThumb
+        )
+    ) {
+      if (imagemFallback != null) {
+        AsyncImage(
+          model = imagemFallback,
+          contentDescription = null,
+          modifier = Modifier.fillMaxSize(),
+          contentScale = ContentScale.Crop,
+          alpha = 0.35f
+        )
+      }
+      AsyncImage(
+        model = thumbUrl,
+        contentDescription = trailer.titulo,
+        modifier = Modifier.fillMaxSize(),
+        contentScale = ContentScale.Crop
+      )
+
+      Box(
+        Modifier
+          .fillMaxSize()
+          .background(
+            Brush.verticalGradient(
+              listOf(Color.Transparent, Color(0x44060B16), Color(0xCC060B16))
+            )
+          )
+      )
+
+      Box(
+        Modifier
+          .align(Alignment.Center)
+          .size(if (compacto) 34.dp else 42.dp)
+          .clip(CircleShape)
+          .background(if (focado) Cor.accent else Color(0xAA060B16))
+          .border(1.5.dp, Color.White, CircleShape),
+        contentAlignment = Alignment.Center
+      ) {
+        Icon(
+          Icons.Rounded.PlayArrow,
+          contentDescription = "Assistir ${trailer.titulo}",
+          tint = Color.White,
+          modifier = Modifier.size(if (compacto) 20.dp else 24.dp)
+        )
+      }
+
+      Text(
+        "${trailer.tipo.uppercase()} ${indice + 1}",
+        color = Color.White,
+        fontSize = if (compacto) 10.5.sp else 12.sp,
+        fontWeight = FontWeight.ExtraBold,
+        modifier = Modifier
+          .align(Alignment.BottomStart)
+          .padding(start = if (compacto) 8.dp else 10.dp, bottom = 6.dp)
+      )
+    }
+
+    Column(
+      Modifier
+        .weight(1f)
+        .padding(top = 2.dp)
+    ) {
+      Text(
+        trailer.titulo,
+        color = Color.White,
+        fontSize = if (compacto) 13.5.sp else 16.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+      )
+      Spacer(Modifier.height(4.dp))
+      Text(
+        subtituloIdioma,
+        color = if (trailer.emPortugues) Color(0xFF93C5FD) else Color(0xFFCBD5E1),
+        fontSize = if (compacto) 11.sp else 13.sp,
+        fontWeight = FontWeight.Medium
+      )
+      Spacer(Modifier.height(4.dp))
+      Text(
+        "Clique ou aperte OK para assistir",
+        color = Color(0xFF94A3B8),
+        fontSize = if (compacto) 10.5.sp else 12.sp
+      )
+    }
+  }
+}
+
+private tailrec fun Context.encontrarActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.encontrarActivity()
+  else -> null
+}
+
+@Composable
+private fun OverlayTrailerEpisodio(
+  trailer: TrailerInfo,
+  tituloSerie: String,
+  fundoFallback: String?,
+  compacto: Boolean,
+  aoFechar: () -> Unit
+) {
+  val ctx = LocalContext.current
+  val activity = remember(ctx) { ctx.encontrarActivity() }
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var webView by remember(trailer.key) { mutableStateOf<WebView?>(null) }
+  var pronto by remember(trailer.key) { mutableStateOf(false) }
+  var tocando by remember(trailer.key) { mutableStateOf(true) }
+  var mudo by remember(trailer.key) { mutableStateOf(false) }
+  var indisponivel by remember(trailer.key) { mutableStateOf(false) }
+  val focoVoltar = remember(trailer.key) { FocusRequester() }
+
+  BackHandler { aoFechar() }
+
+  // Gira a tela para horizontal (sensorLandscape) igual ao PlayerActivity e oculta barras do sistema.
+  DisposableEffect(activity) {
+    val act = activity ?: return@DisposableEffect onDispose {}
+    val orientacaoAnterior = act.requestedOrientation
+    val window = act.window
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    controller.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    controller.hide(WindowInsetsCompat.Type.systemBars())
+    onDispose {
+      act.requestedOrientation = orientacaoAnterior
+      window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+  }
+
+  LaunchedEffect(trailer.key, pronto) {
+    if (pronto) {
+      indisponivel = false
+    } else {
+      delay(6500)
+      if (!pronto) indisponivel = true
+    }
+  }
+
+  DisposableEffect(lifecycleOwner, webView) {
+    val obs = LifecycleEventObserver { _, evento ->
+      val wv = webView ?: return@LifecycleEventObserver
+      runCatching {
+        if (evento == Lifecycle.Event.ON_PAUSE || evento == Lifecycle.Event.ON_STOP) {
+          wv.evaluateJavascript("if(window.pausarTrailer) window.pausarTrailer();", null)
+          wv.onPause()
+        } else if (evento == Lifecycle.Event.ON_RESUME) {
+          wv.onResume()
+          wv.evaluateJavascript("if(window.tocarComSom) window.tocarComSom();", null)
+        }
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(obs)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(obs)
+    }
+  }
+
+  LaunchedEffect(trailer.key) {
+    repeat(5) {
+      delay(30)
+      if (runCatching { focoVoltar.requestFocus(); true }.getOrDefault(false)) return@LaunchedEffect
+    }
+  }
+
+  Box(
+    Modifier
+      .fillMaxSize()
+      .background(Color(0xFF040812))
+      .clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onClick = {}
+      )
+  ) {
+      if (fundoFallback != null && !pronto) {
+        AsyncImage(
+          model = fundoFallback,
+          contentDescription = null,
+          modifier = Modifier.fillMaxSize(),
+          contentScale = ContentScale.Crop,
+          alpha = 0.25f
+        )
+      }
+
+      TrailerEmbutido(
+        videoKey = trailer.key,
+        modifier = Modifier.fillMaxSize(),
+        visivel = pronto,
+        mostrarControlesYoutube = false,
+        aoCriarWebView = { webView = it },
+        aoMudarEstado = { p, t, m ->
+          pronto = p
+          tocando = t
+          mudo = m
+        }
+      )
+
+      if (!pronto) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          if (indisponivel) {
+            Text(
+              "Trailer indisponível no YouTube neste dispositivo.",
+              color = Color(0xFFE2E8F0),
+              fontSize = if (compacto) 13.sp else 15.sp,
+              fontWeight = FontWeight.Medium
+            )
+          } else {
+            Rodinha()
+          }
+        }
+      }
+
+      // Faixa superior discreta com controles acessiveis por D-pad e toque.
+      Row(
+        Modifier
+          .fillMaxWidth()
+          .align(Alignment.TopStart)
+          .background(
+            Brush.verticalGradient(
+              listOf(Color(0xE6040812), Color(0x88040812), Color.Transparent)
+            )
+          )
+          .padding(
+            horizontal = if (compacto) 16.dp else 28.dp,
+            vertical = if (compacto) 12.dp else 20.dp
+          ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
+        BotaoVoltarEpisodios(
+          compacto = compacto,
+          modifier = Modifier.focusRequester(focoVoltar)
+        ) {
+          aoFechar()
+        }
+
+        Column(Modifier.weight(1f)) {
+          Text(
+            trailer.titulo,
+            color = Color.White,
+            fontSize = if (compacto) 14.sp else 17.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+          Text(
+            "$tituloSerie · ${if (trailer.emPortugues) "Português" else "Áudio original"}",
+            color = Color(0xFFCBD5E1),
+            fontSize = if (compacto) 11.sp else 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
+
+        BotaoAcaoTrailer(
+          icone = if (tocando) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+          rotulo = if (tocando) "Pausar" else "Continuar",
+          compacto = compacto,
+          tag = "trailer_play_pause_button"
+        ) {
+          webView?.let { wv ->
+            val cmd = if (tocando) {
+              "if(window.pausarTrailer) window.pausarTrailer();"
+            } else {
+              "if(window.tocarTrailer) window.tocarTrailer();"
+            }
+            wv.evaluateJavascript(cmd, null)
+            tocando = !tocando
+          }
+        }
+
+        BotaoAcaoTrailer(
+          icone = if (mudo) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+          rotulo = if (mudo) "Ativar som" else "Silenciar",
+          compacto = compacto,
+          tag = "trailer_mute_button"
+        ) {
+          webView?.let { wv ->
+            val cmd = if (mudo) {
+              "if(window.desmutarTrailer) window.desmutarTrailer();"
+            } else {
+              "if(window.mutarTrailer) window.mutarTrailer();"
+            }
+            wv.evaluateJavascript(cmd, null)
+            mudo = !mudo
+          }
+        }
+      }
+    }
+}
+
+@Composable
+private fun BotaoAcaoTrailer(
+  icone: ImageVector,
+  rotulo: String,
+  compacto: Boolean,
+  tag: String,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val forma = RoundedCornerShape(8.dp)
+  Row(
+    Modifier
+      .testTag(tag)
+      .clip(forma)
+      .background(if (focado) Cor.line else Color(0xAA0F172A))
+      .border(1.dp, if (focado) Cor.accent else Cor.lineSoft, forma)
+      .focusable(interactionSource = fonte)
+      .clickable(interactionSource = fonte, indication = null) { aoTocar() }
+      .padding(
+        horizontal = if (compacto) 10.dp else 14.dp,
+        vertical = if (compacto) 6.dp else 8.dp
+      ),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(6.dp)
+  ) {
+    Icon(
+      icone,
+      contentDescription = rotulo,
+      tint = if (focado) Color.White else Color(0xFFCBD5E1),
+      modifier = Modifier.size(if (compacto) 16.dp else 18.dp)
+    )
+    Text(
+      rotulo,
+      color = if (focado) Color.White else Color(0xFFCBD5E1),
+      fontSize = if (compacto) 11.5.sp else 13.sp,
+      fontWeight = FontWeight.Medium
+    )
+  }
+}
+
+@Composable
+private fun BotaoVoltarEpisodios(
+  compacto: Boolean,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
   val forma = RoundedCornerShape(8.dp)
   Box(
-    Modifier
+    modifier
       .testTag("episodes_back_button")
       .clip(forma)
       .background(if (focado) Cor.line else Color(0xAA0F172A))

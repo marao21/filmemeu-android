@@ -5,8 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -148,6 +151,9 @@ fun TelaBusca(
   var carregando by remember { mutableStateOf(true) }
   var ultimoIndiceFocado by remember { mutableIntStateOf(-1) }
   var ultimaLinhaTecla by remember { mutableIntStateOf(0) }
+
+  val ehTv = rememberEhTv()
+  var mostrarTecladoRetrato by remember { mutableStateOf(false) }
 
   val focoCampo = remember { FocusRequester() }
   val focoEspaco = remember { FocusRequester() }
@@ -278,10 +284,17 @@ fun TelaBusca(
   }
 
   LaunchedEffect(Unit) {
-    aoRegistrarFocarEntrada { focarEntradaTeclado() }
+    aoRegistrarFocarEntrada {
+      if (ehTv) {
+        focarEntradaTeclado()
+      } else {
+        val ok = runCatching { focoCampo.requestFocus(); true }.getOrDefault(false)
+        if (!ok) focarEntradaTeclado()
+      }
+    }
   }
 
-  LaunchedEffect(visivel) {
+  LaunchedEffect(visivel, ehTv) {
     if (!visivel) {
       jaFicouOculta = true
       return@LaunchedEffect
@@ -303,7 +316,7 @@ fun TelaBusca(
         if (focou) return@LaunchedEffect
       }
     }
-    if (ultimoIndiceFocado < 0) {
+    if (ehTv && ultimoIndiceFocado < 0) {
       delay(36)
       var focou = false
       repeat(6) {
@@ -350,9 +363,270 @@ fun TelaBusca(
   }
 
   BoxWithConstraints(Modifier.fillMaxSize().background(Cor.bg)) {
+    val retrato = maxWidth < 600.dp
     val compacto = maxHeight < 460.dp || maxWidth < 740.dp
     val larguraTeclado = if (compacto) 216.dp else 258.dp
-    val larguraCard = if (compacto) 108 else 136
+    val larguraCard = if (retrato) 104 else if (compacto) 108 else 136
+
+    if (retrato) {
+      Column(
+        Modifier
+          .fillMaxSize()
+          .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        // Barra de busca em largura total no smartphone retrato
+        Row(
+          Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          val fonteCampo = remember { MutableInteractionSource() }
+          val campoFocado by fonteCampo.collectIsFocusedAsState()
+          Row(
+            Modifier
+              .weight(1f)
+              .clip(raioPilula)
+              .background(if (campoFocado) Color(0xFF1D3557) else Color(0xFF141E33))
+              .border(
+                width = if (campoFocado) 2.dp else 1.dp,
+                color = if (campoFocado) Color.White else Cor.lineSoft,
+                shape = raioPilula
+              )
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Search,
+              contentDescription = null,
+              tint = if (campoFocado) Cor.accent else Cor.muted,
+              modifier = Modifier.size(18.dp)
+            )
+            Box(Modifier.weight(1f)) {
+              if (termo.isEmpty()) {
+                Text(
+                  "Nome, dorama, religioso…",
+                  color = if (campoFocado) Cor.text.copy(alpha = 0.78f) else Cor.placeholder,
+                  fontSize = 13.sp,
+                  maxLines = 1
+                )
+              }
+              BasicTextField(
+                value = termo,
+                onValueChange = { atualizar(it) },
+                singleLine = true,
+                interactionSource = fonteCampo,
+                textStyle = LocalTextStyle.current.copy(
+                  color = Cor.text,
+                  fontSize = 14.sp
+                ),
+                cursorBrush = SolidColor(Cor.accent),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .focusRequester(focoCampo)
+                  .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (ev.key) {
+                      Key.DirectionUp -> {
+                        aoSubirParaCabecalho()
+                        true
+                      }
+                      Key.DirectionDown -> {
+                        if (mostrarTecladoRetrato) {
+                          runCatching { focosTeclas[0][0].requestFocus() }
+                        } else {
+                          runCatching { focosAtalhos[atalhoAtivo.ordinal].requestFocus() }
+                        }
+                        true
+                      }
+                      else -> false
+                    }
+                  }
+                  .testTag("search_input_field")
+              )
+            }
+          }
+
+          if (termo.isNotEmpty()) {
+            TeclaBusca(
+              rotulo = "Limpar",
+              compacto = true,
+              modifier = Modifier.width(66.dp)
+            ) {
+              atualizar("")
+            }
+          }
+
+          val fonteTeclado = remember { MutableInteractionSource() }
+          val focadoTeclado by fonteTeclado.collectIsFocusedAsState()
+          val hoveredTeclado by fonteTeclado.collectIsHoveredAsState()
+          Box(
+            Modifier
+              .size(38.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(
+                when {
+                  mostrarTecladoRetrato -> Cor.accent
+                  focadoTeclado || hoveredTeclado -> Color(0xFF223352)
+                  else -> Color(0xFF141E33)
+                }
+              )
+              .border(
+                1.dp,
+                if (mostrarTecladoRetrato || focadoTeclado || hoveredTeclado) Color.White else Cor.lineSoft,
+                RoundedCornerShape(10.dp)
+              )
+              .hoverable(interactionSource = fonteTeclado)
+              .focusable(interactionSource = fonteTeclado)
+              .clickable(interactionSource = fonteTeclado, indication = null) {
+                mostrarTecladoRetrato = !mostrarTecladoRetrato
+              },
+            contentAlignment = Alignment.Center
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Keyboard,
+              contentDescription = "Teclado na tela",
+              tint = if (mostrarTecladoRetrato) Cor.sobreAccent else Cor.text,
+              modifier = Modifier.size(18.dp)
+            )
+          }
+        }
+
+        if (mostrarTecladoRetrato) {
+          Column(
+            Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .background(Color(0xFF0E1626))
+              .border(1.dp, Cor.lineSoft, RoundedCornerShape(12.dp))
+              .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+          ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              TeclaBusca("espaço", compacto = true, modifier = Modifier.weight(1f)) {
+                if (termo.isNotEmpty() && !termo.endsWith(" ")) atualizar("$termo ")
+              }
+              TeclaBusca("apagar", compacto = true, modifier = Modifier.weight(1f)) {
+                if (termo.isNotEmpty()) atualizar(termo.dropLast(1))
+              }
+            }
+            TECLAS_BUSCA.forEachIndexed { r, linha ->
+              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                linha.forEachIndexed { c, tecla ->
+                  TeclaBusca(
+                    rotulo = tecla,
+                    compacto = true,
+                    modifier = Modifier
+                      .weight(1f)
+                      .focusRequester(focosTeclas[r][c])
+                  ) {
+                    atualizar(termo + tecla)
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          AtalhoBusca.entries.forEachIndexed { idxChip, atalho ->
+            val ativo = termo.isBlank() && atalhoAtivo == atalho
+            ChipAtalhoBusca(
+              texto = atalho.rotulo,
+              ativo = ativo,
+              compacto = true,
+              tag = "search_shortcut_${atalho.name.lowercase()}",
+              modifier = Modifier
+                .focusRequester(focosAtalhos[idxChip])
+                .onPreviewKeyEvent { ev ->
+                  if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                  when (ev.key) {
+                    Key.DirectionUp -> {
+                      runCatching { focoCampo.requestFocus() }
+                      true
+                    }
+                    Key.DirectionDown -> {
+                      focarGradePeloAtalho()
+                      true
+                    }
+                    else -> false
+                  }
+                }
+            ) {
+              atualizar("")
+              atalhoAtivo = atalho
+            }
+          }
+        }
+
+        Text(
+          tituloGrade,
+          color = Cor.text,
+          fontSize = 13.5.sp,
+          fontWeight = FontWeight.ExtraBold,
+          letterSpacing = 0.8.sp
+        )
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+          when {
+            carregando && listaVisivel.isEmpty() -> {
+              Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Rodinha() }
+            }
+            listaVisivel.isEmpty() -> {
+              Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                  Text("Nada encontrado", color = Cor.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                  Vao(6)
+                  Text("Tente outro nome ou escolha um atalho acima.", color = Cor.muted, fontSize = 13.sp)
+                }
+              }
+            }
+            else -> {
+              LazyVerticalGrid(
+                columns = GridCells.Adaptive(larguraCard.dp),
+                state = estadoGrade,
+                contentPadding = PaddingValues(top = 2.dp, bottom = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+              ) {
+                itensIndexadosDaGrade(
+                  items = listaVisivel,
+                  key = { _, item -> "${item.tipo.chave}:${item.id}" }
+                ) { idx, item ->
+                  val rqCard = remember(idx) { FocusRequester() }
+                  DisposableEffect(idx, rqCard) {
+                    focosCardsVisiveis[idx] = rqCard
+                    onDispose {
+                      if (focosCardsVisiveis[idx] === rqCard) focosCardsVisiveis.remove(idx)
+                    }
+                  }
+                  Cartaz(
+                    item = item,
+                    largura = larguraCard,
+                    modifier = Modifier
+                      .focusRequester(rqCard)
+                      .let { m -> if (idx == ultimoIndiceFocado) m.focusRequester(focoItemSelecionado) else m },
+                    aoMudarFoco = { focado -> if (focado) ultimoIndiceFocado = idx }
+                  ) {
+                    ultimoIndiceFocado = idx
+                    aoAbrirTitulo(item)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      return@BoxWithConstraints
+    }
 
     Row(
       Modifier
@@ -777,33 +1051,36 @@ private fun ChipAtalhoBusca(
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
 
   Box(
     modifier
       .testTag(tag)
-      .zIndex(if (focado) 2f else 0f)
+      .zIndex(if (destaque) 2f else 0f)
       .graphicsLayer {
-        val escala = if (focado) 1.05f else 1f
+        val escala = if (destaque) 1.05f else 1f
         scaleX = escala
         scaleY = escala
       }
       .clip(raioPilula)
       .background(
         when {
-          focado -> Cor.accent
+          destaque -> Cor.accent
           ativo -> Color(0xFF0E3A5C)
           else -> Color(0xFF162136)
         }
       )
       .border(
-        width = if (focado) 2.5.dp else if (ativo) 1.5.dp else 1.dp,
+        width = if (destaque) 2.5.dp else if (ativo) 1.5.dp else 1.dp,
         color = when {
-          focado -> Color.White
+          destaque -> Color.White
           ativo -> Cor.accent
           else -> Cor.lineSoft
         },
         shape = raioPilula
       )
+      .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() }
       .padding(
@@ -815,12 +1092,12 @@ private fun ChipAtalhoBusca(
     Text(
       texto,
       color = when {
-        focado -> Cor.sobreAccent
+        destaque -> Cor.sobreAccent
         ativo -> Cor.accent
         else -> Cor.text
       },
       fontSize = if (compacto) 11.5.sp else 12.5.sp,
-      fontWeight = if (focado || ativo) FontWeight.Bold else FontWeight.SemiBold,
+      fontWeight = if (destaque || ativo) FontWeight.Bold else FontWeight.SemiBold,
       maxLines = 1
     )
   }
@@ -835,32 +1112,35 @@ private fun TeclaBusca(
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focada by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focada || hovered
 
   Box(
     modifier
       .height(if (compacto) 30.dp else 36.dp)
-      .zIndex(if (focada) 2f else 0f)
+      .zIndex(if (destaque) 2f else 0f)
       .graphicsLayer {
-        val escala = if (focada) 1.07f else 1f
+        val escala = if (destaque) 1.07f else 1f
         scaleX = escala
         scaleY = escala
       }
       .clip(RoundedCornerShape(7.dp))
-      .background(if (focada) Cor.accent else Color(0xFF162136))
+      .background(if (destaque) Cor.accent else Color(0xFF162136))
       .border(
-        width = if (focada) 2.5.dp else 1.dp,
-        color = if (focada) Color.White else Cor.lineSoft,
+        width = if (destaque) 2.5.dp else 1.dp,
+        color = if (destaque) Color.White else Cor.lineSoft,
         shape = RoundedCornerShape(7.dp)
       )
+      .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() },
     contentAlignment = Alignment.Center
   ) {
     Text(
       rotulo,
-      color = if (focada) Cor.sobreAccent else Cor.text,
+      color = if (destaque) Cor.sobreAccent else Cor.text,
       fontSize = if (compacto) 12.sp else 13.sp,
-      fontWeight = if (focada) FontWeight.ExtraBold else FontWeight.Medium,
+      fontWeight = if (destaque) FontWeight.ExtraBold else FontWeight.Medium,
       maxLines = 1
     )
   }

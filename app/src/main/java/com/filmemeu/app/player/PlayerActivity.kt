@@ -20,8 +20,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,8 +44,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
@@ -94,10 +94,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.filmemeu.app.data.ClassificacaoIndicativa
@@ -125,8 +129,7 @@ import kotlin.math.roundToInt
 /**
  * Player fullscreen do MovFlix, alinhado visualmente ao player da versao web:
  * - Tela cheia imersiva com barra inferior minimalista (titulo, play/pause,
- *   tempo 00:01 / 1:40:15, resolucao discreta, trilho com bolinha branca
- *   arrastavel/focavel e botao de expandir/ajustar tela).
+ *   tempo 00:01 / 1:40:15, resolucao discreta e trilho com bolinha branca arrastavel/focavel).
  * - Funciona com toque no celular/tablet e com controle remoto em TV Box/Stick.
  */
 class PlayerActivity : ComponentActivity() {
@@ -280,12 +283,12 @@ private fun Palco(
   var quanto by remember { mutableStateOf(0L) }
   var guardado by remember { mutableStateOf(0L) }
   var qualidade by remember { mutableStateOf("") }
-  var expandirTela by remember { mutableStateOf(false) }
   var avisoPulo by remember { mutableStateOf<String?>(null) }
 
   var classificacao by remember { mutableStateOf<ClassificacaoIndicativa?>(null) }
   var logoTituloUrl by remember { mutableStateOf<String?>(null) }
   var nomeEpisodio by remember { mutableStateOf<String?>(null) }
+  var totalEpisodios by remember { mutableStateOf(0) }
   var mostrarClassificacao by remember { mutableStateOf(false) }
   var jaExibiuClassificacao by remember { mutableStateOf(false) }
 
@@ -298,10 +301,41 @@ private fun Palco(
   var videoPronto by remember { mutableStateOf(false) }
   var ultimoToque by remember { mutableStateOf(0L) }
 
+  var errosSeguidos by remember { mutableStateOf(0) }
+  var pertoDeAcabarEstado by remember { mutableStateOf(false) }
+
   val player = remember {
-    val fabricaHttp = OkHttpDataSource.Factory(Http.cliente) {
+    val fabricaHttp = OkHttpDataSource.Factory(Http.clienteVideo) {
       Http.cabecalhosVideo(refererRef.get())
     }
+    val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+    val poucaRam = am?.isLowRamDevice == true
+    val controleCarga = DefaultLoadControl.Builder()
+      .setBufferDurationsMs(
+        /* minBufferMs = */ 15_000,
+        /* maxBufferMs = */ if (poucaRam) 40_000 else 65_000,
+        /* bufferForPlaybackMs = */ 1_200,
+        /* bufferForPlaybackAfterRebufferMs = */ 2_500
+      )
+      .setTargetBufferBytes(if (poucaRam) 14 * 1024 * 1024 else 28 * 1024 * 1024)
+      .setPrioritizeTimeOverSizeThresholds(true)
+      .setBackBuffer(8_000, true)
+      .build()
+
+    // Adapta resolucao em 3.5s quando a rede oscilar e limita teto na TV Box para nao engasgar o decodificador.
+    val fabricaAdaptativa = AdaptiveTrackSelection.Factory(
+      /* minDurationForQualityIncreaseMs = */ 15_000,
+      /* maxDurationForQualityDecreaseMs = */ 3_500,
+      /* minDurationToRetainAfterDiscardMs = */ 15_000,
+      /* bandwidthFraction = */ 0.65f
+    )
+    val seletorFaixas = DefaultTrackSelector(ctx, fabricaAdaptativa).apply {
+      parameters = buildUponParameters()
+        .setViewportSizeToPhysicalDisplaySize(ctx, true)
+        .setMaxVideoSize(if (poucaRam) 1280 else 1920, if (poucaRam) 720 else 1080)
+        .build()
+    }
+
     val renderers = object : DefaultRenderersFactory(ctx) {
       override fun buildAudioSink(
         context: Context,
@@ -323,7 +357,12 @@ private fun Palco(
       .build()
 
     ExoPlayer.Builder(ctx, renderers)
-      .setMediaSourceFactory(DefaultMediaSourceFactory(fabricaHttp))
+      .setTrackSelector(seletorFaixas)
+      .setMediaSourceFactory(
+        DefaultMediaSourceFactory(fabricaHttp)
+          .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
+      )
+      .setLoadControl(controleCarga)
       .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
       .setHandleAudioBecomingNoisy(true)
       .build()
@@ -404,7 +443,7 @@ private fun Palco(
     aoSair()
   }
 
-  // Busca classificacao indicativa, logo oficial PNG do TMDB e nome do episodio (se serie) em paralelo.
+  // Busca classificacao indicativa, logo oficial PNG do TMDB e episodios da temporada (se serie) em paralelo.
   LaunchedEffect(id, tipo, temporada, episodio) {
     if (id > 0) {
       coroutineScope {
@@ -412,9 +451,9 @@ private fun Palco(
         launch { logoTituloUrl = Tmdb.logo(tipo, id) }
         if (tipo.ehSerie) {
           launch {
-            nomeEpisodio = runCatching {
-              Tmdb.episodios(id, temporada).firstOrNull { it.numero == episodio }?.nome
-            }.getOrNull()
+            val eps = runCatching { Tmdb.episodios(id, temporada) }.getOrNull().orEmpty()
+            nomeEpisodio = eps.firstOrNull { it.numero == episodio }?.nome
+            totalEpisodios = maxOf(eps.maxOfOrNull { it.numero } ?: 0, eps.size)
           }
         }
       }
@@ -517,20 +556,13 @@ private fun Palco(
           null
         }
         if (nova != null) {
+          Guardados.guardarFonte(ctx, nova)
           urlAtual = nova.url
           refererAtual = nova.referer
           refererRef.set(nova.referer)
-          val verNova = Fontes.verificar(nova.url, nova.referer)
-          if (verNova is Fontes.ResultadoVerificacao.Valida) {
-            val salva = nova.copy(url = verNova.urlFinal, referer = verNova.referer)
-            Guardados.guardarFonte(ctx, salva)
-            urlAtual = salva.url
-            refererAtual = salva.referer
-            refererRef.set(salva.referer)
-            val posRetomada = resolverPosicaoInicial()
-            prepararNoPlayer(salva.url, verNova.ehHls, posRetomada)
-            return@coroutineScope
-          }
+          val posRetomada = resolverPosicaoInicial()
+          prepararNoPlayer(nova.url, nova.ehHls, posRetomada)
+          return@coroutineScope
         }
       }
 
@@ -548,6 +580,7 @@ private fun Palco(
         if (estaTocando) {
           jaComecouReproduzir = true
           videoPronto = true
+          errosSeguidos = 0
         }
       }
 
@@ -566,6 +599,7 @@ private fun Palco(
           }
           jaComecouReproduzir = true
           videoPronto = true
+          errosSeguidos = 0
         }
       }
 
@@ -579,7 +613,8 @@ private fun Palco(
           onde = player.currentPosition
           seekInicialPendente = true
         }
-        if (!tentouRenovar && id > 0) {
+        if (errosSeguidos < 2 && id > 0) {
+          errosSeguidos++
           tentouRenovar = true
           carregando = true
           falha = null
@@ -621,18 +656,29 @@ private fun Palco(
     var ultimoEnvio = 0L
     while (true) {
       if (videoPronto && !seekInicialPendente) {
-        onde = player.currentPosition
-        quanto = if (player.duration > 0) player.duration else 0L
-        guardado = player.bufferedPosition
+        val posAtual = player.currentPosition.coerceAtLeast(0L)
+        val durAtual = player.duration.takeIf { it > 0L } ?: 0L
         val agora = System.currentTimeMillis()
-        if (player.isPlaying && quanto > 0L && onde >= 1_000L && agora - ultimoEnvio >= 10_000L) {
+        if (player.isPlaying && durAtual > 0L && posAtual >= 1_000L && agora - ultimoEnvio >= 10_000L) {
           ultimoEnvio = agora
-          salvarProgressoAtual()
+          salvarProgressoAtual(posAtual)
         }
-      } else if (alvoRetomada > 0L) {
+        val pertoAgora = durAtual > 0L &&
+          (durAtual - posAtual) <= 300_000L &&
+          (durAtual > 300_000L || posAtual >= (durAtual * 0.70f).toLong())
+        if (pertoAgora != pertoDeAcabarEstado) {
+          pertoDeAcabarEstado = pertoAgora
+        }
+        // So atualiza barra/tempo na Compose quando os controles estao visiveis (evita recomposicao constante durante o filme).
+        if (!quieto) {
+          onde = posAtual
+          quanto = durAtual
+          guardado = player.bufferedPosition.coerceAtLeast(0L)
+        }
+      } else if (alvoRetomada > 0L && !quieto) {
         onde = alvoRetomada
       }
-      delay(400)
+      delay(if (quieto) 1000L else 400L)
     }
   }
 
@@ -655,6 +701,11 @@ private fun Palco(
   }
 
   fun acordar() {
+    if (videoPronto && !seekInicialPendente) {
+      onde = player.currentPosition.coerceAtLeast(0L)
+      quanto = player.duration.takeIf { it > 0L } ?: quanto
+      guardado = player.bufferedPosition.coerceAtLeast(0L)
+    }
     ultimoToque = System.currentTimeMillis()
   }
 
@@ -714,7 +765,7 @@ private fun Palco(
   ) {
     val compacto = maxHeight < 460.dp || maxWidth < 740.dp
 
-    // Video com PlayerView para respeitar proporcao e alternar ajuste/tela cheia.
+    // Video com PlayerView respeitando proporcao original.
     AndroidView(
       factory = { c ->
         PlayerView(c).apply {
@@ -723,13 +774,6 @@ private fun Palco(
           setShutterBackgroundColor(android.graphics.Color.BLACK)
           resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
           this.player = player
-        }
-      },
-      update = { view ->
-        view.resizeMode = if (expandirTela) {
-          AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-        } else {
-          AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
       },
       modifier = Modifier.fillMaxSize()
@@ -842,6 +886,61 @@ private fun Palco(
       }
     }
 
+    val temProximoEpisodio = tipo.ehSerie && (totalEpisodios <= 0 || episodio < totalEpisodios)
+    val rotuloProximoEpisodio = when {
+      totalEpisodios > 0 -> {
+        val faltam = totalEpisodios - episodio
+        when {
+          faltam <= 0 -> null
+          faltam == 1 -> "Último episódio ▸"
+          faltam == 2 -> "Faltam 2 episódios ▸"
+          else -> "Próximo episódio ${episodio + 1} ▸"
+        }
+      }
+      else -> "Próximo episódio ${episodio + 1} ▸"
+    }
+
+    val pertoDeAcabar = temProximoEpisodio && pertoDeAcabarEstado
+
+    fun irParaProximoEpisodio() {
+      if (procurandoProximo || !temProximoEpisodio) return
+      acordar()
+      salvarProgressoAtual()
+      procurandoProximo = true
+      escopo.launch {
+        val proximo = episodio + 1
+        val achada = try {
+          Fontes.procurar(tipo, id, temporada, proximo)
+        } catch (_: Exception) {
+          null
+        }
+        procurandoProximo = false
+        if (achada == null) {
+          android.widget.Toast.makeText(
+            ctx,
+            "Não achei o episódio $proximo.",
+            android.widget.Toast.LENGTH_SHORT
+          ).show()
+        } else {
+          Guardados.guardarFonte(ctx, achada)
+          PlayerActivity.abrir(
+            ctx = ctx,
+            url = achada.url,
+            referer = achada.referer,
+            titulo = titulo,
+            cartaz = cartaz,
+            tipo = tipo,
+            id = id,
+            temporada = temporada,
+            episodio = proximo,
+            posicao = Guardados.posicaoDe(ctx, tipo, id, temporada, proximo),
+            fundo = fundo
+          )
+          aoSair()
+        }
+      }
+    }
+
     // Botao discreto de voltar no canto superior esquerdo (some junto com os controles).
     AnimatedVisibility(
       visible = !quieto && !abertura && falha == null,
@@ -854,6 +953,36 @@ private fun Palco(
       label = "voltar_topo"
     ) {
       BotaoVoltarPlayer { aoSair() }
+    }
+
+    // Faltando 5 minutos ou menos para acabar (se houver proximo episodio), mostra aviso/atalho no canto inferior direito.
+    AnimatedVisibility(
+      visible = pertoDeAcabar && rotuloProximoEpisodio != null && !abertura && falha == null,
+      enter = fadeIn(animationSpec = tween(durationMillis = 300)),
+      exit = fadeOut(animationSpec = tween(durationMillis = 300)),
+      modifier = Modifier
+        .align(Alignment.BottomEnd)
+        .windowInsetsPadding(WindowInsets.safeDrawing)
+        .padding(
+          end = if (compacto) 16.dp else 24.dp,
+          bottom = if (!quieto) {
+            if (compacto) 72.dp else 92.dp
+          } else {
+            if (compacto) 16.dp else 24.dp
+          }
+        ),
+      label = "proximo_episodio_flutuante"
+    ) {
+      if (rotuloProximoEpisodio != null) {
+        BotaoProximoEpisodio(
+          rotulo = rotuloProximoEpisodio,
+          carregando = procurandoProximo,
+          compacto = compacto,
+          focavel = !quieto
+        ) {
+          irParaProximoEpisodio()
+        }
+      }
     }
 
     /* ----- Overlay inferior identico ao player web ----- */
@@ -893,32 +1022,14 @@ private fun Palco(
           horizontalArrangement = Arrangement.SpaceBetween
         ) {
           Column(Modifier.weight(1f)) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Text(
+              text = "MOVFLIX",
+              color = Cor.accent,
+              fontSize = if (compacto) 11.sp else 12.5.sp,
+              fontWeight = FontWeight.ExtraBold,
+              letterSpacing = 1.1.sp,
               modifier = Modifier.padding(bottom = if (compacto) 3.dp else 5.dp)
-            ) {
-              Box(
-                Modifier
-                  .clip(RoundedCornerShape(4.dp))
-                  .background(Cor.accentStrong)
-                  .padding(horizontal = 5.dp, vertical = 1.dp)
-              ) {
-                Text(
-                  "M",
-                  color = Color.White,
-                  fontSize = if (compacto) 9.sp else 10.5.sp,
-                  fontWeight = FontWeight.Black
-                )
-              }
-              Text(
-                text = "MovFlix",
-                color = Color(0xFFCBD5E1),
-                fontSize = if (compacto) 10.sp else 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
-              )
-            }
+            )
 
             LogoDoTitulo(
               titulo = titulo,
@@ -952,54 +1063,9 @@ private fun Palco(
               )
             }
           }
-
-          if (tipo.ehSerie) {
-            Spacer(Modifier.width(12.dp))
-            BotaoProximoEpisodio(
-              carregando = procurandoProximo,
-              compacto = compacto
-            ) {
-              if (!procurandoProximo) {
-                acordar()
-                procurandoProximo = true
-                escopo.launch {
-                  val proximo = episodio + 1
-                  val achada = try {
-                    Fontes.procurar(tipo, id, temporada, proximo)
-                  } catch (_: Exception) {
-                    null
-                  }
-                  procurandoProximo = false
-                  if (achada == null) {
-                    android.widget.Toast.makeText(
-                      ctx,
-                      "Não achei o episódio $proximo.",
-                      android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                  } else {
-                    Guardados.guardarFonte(ctx, achada)
-                    PlayerActivity.abrir(
-                      ctx = ctx,
-                      url = achada.url,
-                      referer = achada.referer,
-                      titulo = titulo,
-                      cartaz = cartaz,
-                      tipo = tipo,
-                      id = id,
-                      temporada = temporada,
-                      episodio = proximo,
-                      posicao = Guardados.posicaoDe(ctx, tipo, id, temporada, proximo),
-                      fundo = fundo
-                    )
-                    aoSair()
-                  }
-                }
-              }
-            }
-          }
         }
 
-        // Barra inferior minimalista: [▶/⏸]  00:01 / 1:40:15  720p  ●━━━━━━━━━━  [⛶]
+        // Barra inferior minimalista: [▶/⏸]  00:01 / 1:40:15  720p  ●━━━━━━━━━━
         Row(
           Modifier
             .fillMaxWidth()
@@ -1054,16 +1120,6 @@ private fun Palco(
             },
             aoPularTecla = { deltaMs -> correr(deltaMs) }
           )
-
-          BotaoQuadradoPlayer(
-            icone = if (expandirTela) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-            descricao = if (expandirTela) "Ajustar vídeo" else "Preencher tela",
-            tag = "player_fullscreen_toggle_button",
-            compacto = compacto
-          ) {
-            acordar()
-            expandirTela = !expandirTela
-          }
         }
       }
     }
@@ -1174,13 +1230,16 @@ private fun BannerClassificacaoIndicativa(
 private fun BotaoVoltarPlayer(aoTocar: () -> Unit) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
   val forma = RoundedCornerShape(8.dp)
   Row(
     Modifier
       .testTag("player_back_button")
       .clip(forma)
-      .background(if (focado) Color(0xCC1E293B) else Color(0x990D1320))
-      .border(1.dp, if (focado) Cor.accent else Color(0x28FFFFFF), forma)
+      .background(if (destaque) Color(0xCC1E293B) else Color(0x990D1320))
+      .border(1.dp, if (destaque) Cor.accent else Color(0x28FFFFFF), forma)
+      .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() }
       .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1206,31 +1265,36 @@ private fun BotaoVoltarPlayer(aoTocar: () -> Unit) {
 private fun BotaoProximoEpisodio(
   carregando: Boolean,
   compacto: Boolean,
+  rotulo: String = "Próximo ▸",
+  focavel: Boolean = true,
   aoTocar: () -> Unit
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
   val forma = RoundedCornerShape(8.dp)
   Box(
     Modifier
       .testTag("player_next_episode_button")
       .clip(forma)
-      .background(if (focado) Cor.accentStrong else Color(0xCC141B2B))
-      .border(1.dp, if (focado) Color.White else Color(0x33FFFFFF), forma)
-      .focusable(interactionSource = fonte)
+      .background(if (destaque) Cor.accentStrong else Color(0xCC141B2B))
+      .border(1.dp, if (destaque) Color.White else Color(0x33FFFFFF), forma)
+      .hoverable(interactionSource = fonte)
+      .then(if (focavel) Modifier.focusable(interactionSource = fonte) else Modifier)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() }
       .padding(horizontal = if (compacto) 10.dp else 14.dp, vertical = if (compacto) 6.dp else 8.dp)
   ) {
     Text(
-      if (carregando) "Procurando…" else "Próximo ▸",
-      color = if (focado) Cor.sobreAccent else Color.White,
+      if (carregando) "Procurando…" else rotulo,
+      color = if (destaque) Cor.sobreAccent else Color.White,
       fontSize = if (compacto) 12.sp else 13.sp,
       fontWeight = FontWeight.SemiBold
     )
   }
 }
 
-/** Botao quadrado arredondado do player web (play/pause e tela cheia). */
+/** Botao quadrado arredondado do player (play/pause). */
 @Composable
 private fun BotaoQuadradoPlayer(
   icone: ImageVector,
@@ -1241,6 +1305,8 @@ private fun BotaoQuadradoPlayer(
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
   val forma = RoundedCornerShape(8.dp)
   val tam = if (compacto) 36.dp else 40.dp
 
@@ -1249,12 +1315,13 @@ private fun BotaoQuadradoPlayer(
       .testTag(tag)
       .size(tam)
       .clip(forma)
-      .background(if (focado) Color(0xFF1F2D45) else Color(0xCC151B28))
+      .background(if (destaque) Color(0xFF1F2D45) else Color(0xCC151B28))
       .border(
-        width = if (focado) 1.5.dp else 1.dp,
-        color = if (focado) Cor.accent else Color(0x26FFFFFF),
+        width = if (destaque) 1.5.dp else 1.dp,
+        color = if (destaque) Cor.accent else Color(0x26FFFFFF),
         shape = forma
       )
+      .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() },
     contentAlignment = Alignment.Center

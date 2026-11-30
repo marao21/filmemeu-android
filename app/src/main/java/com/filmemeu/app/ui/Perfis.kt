@@ -6,10 +6,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -129,9 +133,13 @@ fun TelaPerfis(aoEscolher: (Perfil) -> Unit, aoSair: () -> Unit) {
     }
   }
 
+  val ehTv = rememberEhTv()
   val emEdicao = editando != null || criandoNovo
 
-  Box(Modifier.fillMaxSize().background(Cor.bg)) {
+  BoxWithConstraints(Modifier.fillMaxSize().background(Cor.bg)) {
+    val retrato = maxWidth < 600.dp
+    val calhaLapis = if (retrato) 40.dp else CALHA_DO_LAPIS
+    val sempreMostrarNome = !ehTv || retrato
 
     if (capas.isNotEmpty()) {
       Crossfade(targetState = qualCapa, label = "capas") { qual ->
@@ -172,9 +180,8 @@ fun TelaPerfis(aoEscolher: (Perfil) -> Unit, aoSair: () -> Unit) {
       )
     }
 
-    // Quem esta ao fundo. Sem isto a capa e so um enfeite bonito: a pessoa
-    // ve o filme, gosta, e nao tem como saber o nome dele.
-    if (capas.isNotEmpty()) {
+    // Quem esta ao fundo. No retrato omitimos para nao sobrepor a lista de perfis.
+    if (capas.isNotEmpty() && !retrato) {
       val capa = capas[qualCapa]
       Column(
         Modifier
@@ -209,25 +216,23 @@ fun TelaPerfis(aoEscolher: (Perfil) -> Unit, aoSair: () -> Unit) {
       }
     }
 
-    /*
-     * A caixa encostada a esquerda, e nao no meio.
-     *
-     * E a mesma escolha do site: numa TV, a coluna da esquerda e a que o
-     * controle alcanca primeiro, e deixa a capa respirando do outro lado.
-     */
     Column(
       Modifier
         .fillMaxSize()
         .verticalScroll(rememberScrollState())
-        .padding(start = 32.dp + CALHA_DO_LAPIS, end = 32.dp, top = 24.dp, bottom = 24.dp),
+        .padding(
+          start = if (retrato) 16.dp else 32.dp + calhaLapis,
+          end = if (retrato) 16.dp else 32.dp,
+          top = 24.dp,
+          bottom = 24.dp
+        ),
       verticalArrangement = Arrangement.Center
     ) {
-      // A marca em cima, como quem diz de que casa e esta porta.
-      NomeMovFlix(tamanho = 34)
+      NomeMovFlix(tamanho = if (retrato) 28 else 34)
       Vao(16)
 
       if (!emEdicao) {
-        Text("Quem vai assistir?", color = Cor.text, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+        Text("Quem vai assistir?", color = Cor.text, fontSize = if (retrato) 22.sp else 25.sp, fontWeight = FontWeight.Bold)
         Vao(22)
 
         if (recado != null) {
@@ -236,17 +241,22 @@ fun TelaPerfis(aoEscolher: (Perfil) -> Unit, aoSair: () -> Unit) {
         }
         if (carregando) Rodinha()
 
-        // Em coluna, e nao em fila: a lista desce, como na TV.
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
           lista.forEach { p ->
-            UmPerfil(p, aoTocar = { aoEscolher(p) }, aoEditar = { editando = p })
+            UmPerfil(
+              p = p,
+              calhaLapis = calhaLapis,
+              sempreMostrarNome = sempreMostrarNome,
+              aoTocar = { aoEscolher(p) },
+              aoEditar = { editando = p }
+            )
           }
 
-          // O "mais" so aparece enquanto cabe: tres comuns por conta, alem
-          // do infantil. Mostrar um botao que vai dar erro nao ajuda
-          // ninguem.
           if (lista.count { !it.infantil } < 3) {
-            NovoPerfil { criandoNovo = true }
+            NovoPerfil(
+              calhaLapis = calhaLapis,
+              sempreMostrarNome = sempreMostrarNome
+            ) { criandoNovo = true }
           }
         }
 
@@ -258,6 +268,7 @@ fun TelaPerfis(aoEscolher: (Perfil) -> Unit, aoSair: () -> Unit) {
       } else {
         EditorDePerfil(
           perfil = editando,
+          retrato = retrato,
           aoSalvar = { nome, cor, figura ->
             escopo.launch {
               try {
@@ -299,40 +310,41 @@ fun TelaPerfis(aoEscolher: (Perfil) -> Unit, aoSair: () -> Unit) {
  * cresce e o nome entra, que e o que confirma a escolha antes do OK.
  */
 @Composable
-private fun UmPerfil(p: Perfil, aoTocar: () -> Unit, aoEditar: () -> Unit) {
+private fun UmPerfil(
+  p: Perfil,
+  calhaLapis: Dp = CALHA_DO_LAPIS,
+  sempreMostrarNome: Boolean = false,
+  aoTocar: () -> Unit,
+  aoEditar: () -> Unit
+) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
   val lado by animateDpAsState(
-    if (focado) CARA_EM_FOCO.dp else CARA_PARADA.dp,
+    if (destaque) CARA_EM_FOCO.dp else CARA_PARADA.dp,
     label = "cara"
   )
 
   Row(verticalAlignment = Alignment.CenterVertically) {
-    /*
-     * O lapis mora na calha a ESQUERDA da carinha, fora dela.
-     *
-     * Em cima do cartaz ele cobria o desenho e, no controle, o foco
-     * passava por ele sem querer. Ao lado, e uma parada do caminho so
-     * quando a pessoa vai para a esquerda - de proposito.
-     *
-     * Nunca no infantil: toda conta tem o dela, e apagar deixaria a casa
-     * sem lugar para a crianca.
-     */
-    Box(Modifier.size(CALHA_DO_LAPIS), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(calhaLapis), contentAlignment = Alignment.Center) {
       if (!p.infantil) {
         val caneta = remember { MutableInteractionSource() }
         val canetaEmFoco by caneta.collectIsFocusedAsState()
+        val canetaHovered by caneta.collectIsHoveredAsState()
+        val canetaDestaque = canetaEmFoco || canetaHovered
         Text(
           "✎",
-          color = if (canetaEmFoco) Cor.text else Cor.muted,
+          color = if (canetaDestaque) Cor.text else Cor.muted,
           fontSize = 18.sp,
           modifier = Modifier
             .size(40.dp)
             .border(
-              if (canetaEmFoco) 3.dp else 0.dp,
-              if (canetaEmFoco) Cor.accent else Color.Transparent,
+              if (canetaDestaque) 3.dp else 0.dp,
+              if (canetaDestaque) Cor.accent else Color.Transparent,
               CircleShape
             )
+            .hoverable(interactionSource = caneta)
             .focusable(interactionSource = caneta)
             .clickable(interactionSource = caneta, indication = null) { aoEditar() }
             .padding(top = 8.dp),
@@ -345,23 +357,17 @@ private fun UmPerfil(p: Perfil, aoTocar: () -> Unit, aoEditar: () -> Unit) {
       Modifier
         .size(lado)
         .border(
-          if (focado) 3.dp else 0.dp,
-          if (focado) Color.White else Color.Transparent,
+          if (destaque) 3.dp else 0.dp,
+          if (destaque) Color.White else Color.Transparent,
           RoundedCornerShape(8.dp)
         )
+        .hoverable(interactionSource = fonte)
         .focusable(interactionSource = fonte)
         .clickable(interactionSource = fonte, indication = null) { aoTocar() },
       contentAlignment = Alignment.Center
     ) {
-      Cara(p.figura, p.cor, (lado.value - (if (focado) 6 else 0)).toInt())
+      Cara(p.figura, p.cor, (lado.value - (if (destaque) 6 else 0)).toInt())
 
-      /*
-       * O selo do perfil infantil: uma etiqueta, nao uma barra.
-       *
-       * O nome pode ser o da crianca - Ana, Pedro -, e e isso que a casa
-       * quer ver. Mas quem escolhe precisa saber, de relance, que aquele
-       * perfil e o que so mostra coisa de crianca.
-       */
       if (p.infantil) {
         Text(
           "INFANTIL",
@@ -377,43 +383,49 @@ private fun UmPerfil(p: Perfil, aoTocar: () -> Unit, aoEditar: () -> Unit) {
       }
     }
 
-    // O nome so entra com o foco; parado, a carinha basta.
     VaoH(16)
     Text(
       p.nome,
       color = Color.White,
       fontSize = 21.sp,
       fontWeight = FontWeight.Black,
-      modifier = Modifier.alpha(if (focado) 1f else 0f)
+      modifier = Modifier.alpha(if (destaque || sempreMostrarNome) 1f else 0f)
     )
   }
 }
 
 /** O lugar de criar outro: a mesma linha, com um mais no lugar da cara. */
 @Composable
-private fun NovoPerfil(aoTocar: () -> Unit) {
+private fun NovoPerfil(
+  calhaLapis: Dp = CALHA_DO_LAPIS,
+  sempreMostrarNome: Boolean = false,
+  aoTocar: () -> Unit
+) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
   val lado by animateDpAsState(
-    if (focado) CARA_EM_FOCO.dp else CARA_PARADA.dp,
+    if (destaque) CARA_EM_FOCO.dp else CARA_PARADA.dp,
     label = "novo"
   )
 
   Row(verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.size(CALHA_DO_LAPIS))
+    Box(Modifier.size(calhaLapis))
     Box(
       Modifier
         .size(lado)
         .border(
-          if (focado) 3.dp else 2.dp,
-          if (focado) Color.White else Cor.lineSoft,
+          if (destaque) 3.dp else 2.dp,
+          if (destaque) Color.White else Cor.lineSoft,
           RoundedCornerShape(8.dp)
         )
+        .hoverable(interactionSource = fonte)
         .focusable(interactionSource = fonte)
         .clickable(interactionSource = fonte, indication = null) { aoTocar() },
       contentAlignment = Alignment.Center
     ) {
-      Text("+", color = if (focado) Color.White else Cor.muted, fontSize = (lado.value / 2.4f).sp)
+      Text("+", color = if (destaque) Color.White else Cor.muted, fontSize = (lado.value / 2.4f).sp)
     }
     VaoH(16)
     Text(
@@ -421,7 +433,7 @@ private fun NovoPerfil(aoTocar: () -> Unit) {
       color = Color.White,
       fontSize = 21.sp,
       fontWeight = FontWeight.Black,
-      modifier = Modifier.alpha(if (focado) 1f else 0f)
+      modifier = Modifier.alpha(if (destaque || sempreMostrarNome) 1f else 0f)
     )
   }
 }
@@ -436,6 +448,7 @@ private fun NovoPerfil(aoTocar: () -> Unit) {
 @Composable
 private fun EditorDePerfil(
   perfil: Perfil?,
+  retrato: Boolean = false,
   aoSalvar: (String, String, String) -> Unit,
   aoApagar: () -> Unit,
   aoCancelar: () -> Unit
@@ -446,10 +459,11 @@ private fun EditorDePerfil(
 
   Column(
     Modifier
+      .fillMaxWidth()
       .widthIn(max = 620.dp)
       .border(1.dp, Cor.lineSoft, raio)
       .background(Cor.panel, raio)
-      .padding(22.dp)
+      .padding(if (retrato) 14.dp else 22.dp)
   ) {
     Text(
       if (perfil == null) "Criar perfil" else "Editar perfil",
@@ -463,13 +477,8 @@ private fun EditorDePerfil(
     Vao(16)
     Text("Figura", color = Cor.muted, fontSize = 13.sp)
     Vao(8)
-    /*
-     * As setenta e oito figuras do site: dezessete rostos e sessenta e uma
-     * caricaturas, na mesma ordem. A grade rola junto com a caixa, entao
-     * nenhuma fica inalcancavel pelo controle.
-     */
     FlowRow(
-      Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+      Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
       horizontalArrangement = Arrangement.spacedBy(6.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -477,13 +486,15 @@ private fun EditorDePerfil(
         val escolhida = f == figura
         val fonte = remember { MutableInteractionSource() }
         val focada by fonte.collectIsFocusedAsState()
+        val hovered by fonte.collectIsHoveredAsState()
         Box(
           Modifier
             .border(
               2.dp,
-              if (escolhida || focada) Color.White else Color.Transparent,
+              if (escolhida || focada || hovered) Color.White else Color.Transparent,
               RoundedCornerShape(10.dp)
             )
+            .hoverable(interactionSource = fonte)
             .focusable(interactionSource = fonte)
             .clickable(interactionSource = fonte, indication = null) { figura = f }
             .padding(2.dp)
@@ -501,16 +512,18 @@ private fun EditorDePerfil(
         val escolhida = c == cor
         val fonte = remember { MutableInteractionSource() }
         val focada by fonte.collectIsFocusedAsState()
+        val hovered by fonte.collectIsHoveredAsState()
         Box(
           Modifier
             .size(30.dp)
             .border(
               2.dp,
-              if (escolhida || focada) Color.White else Color.Transparent,
+              if (escolhida || focada || hovered) Color.White else Color.Transparent,
               CircleShape
             )
             .padding(3.dp)
             .background(corDeTexto(c), CircleShape)
+            .hoverable(interactionSource = fonte)
             .focusable(interactionSource = fonte)
             .clickable(interactionSource = fonte, indication = null) { cor = c }
         )
@@ -518,7 +531,10 @@ private fun EditorDePerfil(
     }
 
     Vao(20)
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    FlowRow(
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
       Botao(if (perfil == null) "Criar perfil" else "Salvar", jeito = Jeito.PRIMARIO) {
         if (nome.isNotBlank()) aoSalvar(nome.trim(), cor, figura)
       }

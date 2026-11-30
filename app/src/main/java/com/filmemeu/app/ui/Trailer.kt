@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -40,6 +41,7 @@ fun TrailerEmbutido(
   modifier: Modifier = Modifier,
   visivel: Boolean = true,
   mostrarControlesYoutube: Boolean = false,
+  interativo: Boolean = false,
   aoCriarWebView: (WebView?) -> Unit = {},
   aoMudarEstado: (pronto: Boolean, tocando: Boolean, mudo: Boolean) -> Unit = { _, _, _ -> }
 ) {
@@ -113,18 +115,6 @@ fun TrailerEmbutido(
             } catch (_) {}
           }
 
-          // Assim que o iframe do YouTube carregar, revela o player (a menos que ocorra erro).
-          var iframeEl = document.getElementById('yt');
-          if (iframeEl) {
-            iframeEl.addEventListener('load', function() {
-              setTimeout(function() {
-                if (!teveErro && !jaTocou) {
-                  notificar(true, true, false);
-                }
-              }, 350);
-            });
-          }
-
           var tag = document.createElement('script');
           tag.src = 'https://www.youtube.com/iframe_api';
           document.head.appendChild(tag);
@@ -135,7 +125,6 @@ fun TrailerEmbutido(
                 onReady: function(e) {
                   if (teveErro) return;
                   tentarTocarComAudio();
-                  notificar(true, true, false);
                   setTimeout(function() {
                     if (!ytPlayer || teveErro) return;
                     var st = ytPlayer.getPlayerState ? ytPlayer.getPlayerState() : -1;
@@ -212,11 +201,16 @@ fun TrailerEmbutido(
   AndroidView(
     factory = { ctx ->
       runCatching {
-        WebView(ctx).apply {
+        object : WebView(ctx) {
+          override fun onTouchEvent(event: MotionEvent?): Boolean =
+            if (interativo) super.onTouchEvent(event) else false
+        }.apply {
           setBackgroundColor(android.graphics.Color.TRANSPARENT)
           alpha = if (visivel) 1f else 0f
           isFocusable = false
           isFocusableInTouchMode = false
+          isClickable = interativo
+          isLongClickable = interativo
           settings.javaScriptEnabled = true
           settings.domStorageEnabled = true
           settings.mediaPlaybackRequiresUserGesture = false
@@ -255,7 +249,7 @@ fun TrailerEmbutido(
             "AndroidTrailer"
           )
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
           }
           loadDataWithBaseURL(
             TRAILER_ORIGIN,
@@ -282,9 +276,11 @@ fun TrailerEmbutido(
       if (view is WebView) {
         runCatching {
           view.removeJavascriptInterface("AndroidTrailer")
+          view.webChromeClient = null
           view.stopLoading()
-          view.loadUrl("about:blank")
           view.onPause()
+          view.clearHistory()
+          view.removeAllViews()
           (view.parent as? ViewGroup)?.removeView(view)
           view.destroy()
         }
