@@ -53,11 +53,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -95,6 +97,7 @@ import kotlinx.coroutines.launch
  * - Coluna direita: lista vertical de episodios com miniatura 16:9, etiqueta "T1:E1",
  *   barra de progresso cheia (para episodios ja vistos) ou parcial, titulo, sinopse e duracao.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TelaEpisodios(
   item: Item,
@@ -104,6 +107,7 @@ fun TelaEpisodios(
   recarregarVersao: Int,
   compacto: Boolean,
   retrato: Boolean = false,
+  aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
   aoVoltar: () -> Unit,
   aoEscolherEpisodio: (temporada: Int, episodio: Int, posicao: Long) -> Unit
 ) {
@@ -128,6 +132,7 @@ fun TelaEpisodios(
   var trailers by remember(item.id) { mutableStateOf<List<TrailerInfo>>(emptyList()) }
   var trailerAtivo by remember(item.id) { mutableStateOf<TrailerInfo?>(null) }
   var indiceTrailerRetorno by remember(item.id) { mutableIntStateOf(-1) }
+  var episodiosTemFoco by remember { mutableStateOf(false) }
 
   BackHandler(enabled = trailerAtivo == null) { aoVoltar() }
 
@@ -189,7 +194,8 @@ fun TelaEpisodios(
         .indexOfFirst { it.temporada == temporadaInicial && it.numero == episodioInicial }
         .takeIf { it >= 0 } ?: 0
       estadoListaEps.scrollToItem(idxAlvo)
-      if (!ehTv || inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+      if (!ehTv) return@LaunchedEffect
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
       var focou = false
       repeat(6) {
         if (!focou) {
@@ -222,10 +228,42 @@ fun TelaEpisodios(
     }
   }
 
+  LaunchedEffect(temporadaSelecionada, listaEpisodios.size) {
+    aoRegistrarRecuperarFoco {
+      if (trailerAtivo != null) return@aoRegistrarRecuperarFoco
+      if (focosEpisodios.isNotEmpty()) {
+        focarPrimeiroEpisodio()
+      } else {
+        focarTemporadaAtual()
+      }
+    }
+  }
+
   Box(
     Modifier
       .fillMaxSize()
       .background(Color(0xFF060B16))
+      .onFocusChanged { episodiosTemFoco = it.hasFocus }
+      .onPreviewKeyEvent { ev ->
+        if (ehTv && trailerAtivo == null && !episodiosTemFoco && ev.type == KeyEventType.KeyDown &&
+          (ev.key == Key.DirectionUp ||
+            ev.key == Key.DirectionDown ||
+            ev.key == Key.DirectionLeft ||
+            ev.key == Key.DirectionRight ||
+            ev.key == Key.DirectionCenter ||
+            ev.key == Key.Enter)
+        ) {
+          runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+          if (focosEpisodios.isNotEmpty()) {
+            focarPrimeiroEpisodio()
+          } else {
+            focarTemporadaAtual()
+          }
+          true
+        } else {
+          false
+        }
+      }
   ) {
     // Fundo sutil desfocado/escurecido com a arte da serie, mantendo alta legibilidade.
     if (item.fundo != null) {

@@ -1,6 +1,7 @@
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
+  alias(libs.plugins.google.services)
 }
 
 android {
@@ -11,8 +12,8 @@ android {
     applicationId = "com.filmemeu.app"
     minSdk = 23
     targetSdk = 36
-    versionCode = 30
-    versionName = "3.9"
+    versionCode = 53
+    versionName = "6.2"
   }
 
   signingConfigs {
@@ -70,6 +71,14 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.okhttp)
   implementation(libs.kotlinx.coroutines.android)
+  implementation(libs.kotlinx.coroutines.play.services)
+
+  implementation(platform(libs.firebase.bom))
+  implementation(libs.firebase.auth)
+  implementation(libs.firebase.firestore)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
 
   testImplementation(libs.junit)
 }

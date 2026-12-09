@@ -55,21 +55,55 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+
+/** Garante resposta imediata de cliques pelo controle remoto (OK / Enter / NumPadEnter / ButtonA) na TV Box. */
+fun Modifier.aoConfirmarTecla(
+  habilitado: Boolean = true,
+  aoConfirmar: () -> Unit
+): Modifier = this.onPreviewKeyEvent { ev ->
+  if (!habilitado) return@onPreviewKeyEvent false
+  val ehOk = ev.key == Key.DirectionCenter ||
+    ev.key == Key.Enter ||
+    ev.key == Key.NumPadEnter ||
+    ev.key == Key.ButtonA
+  if (!ehOk) return@onPreviewKeyEvent false
+  when (ev.type) {
+    KeyEventType.KeyDown -> {
+      if (ev.nativeKeyEvent.repeatCount == 0) {
+        aoConfirmar()
+      }
+      true
+    }
+    KeyEventType.KeyUp -> true
+    else -> false
+  }
+}
 
 /** Identifica dispositivos de TV (TV Box / Google TV / sem tela de toque). */
 @Composable
 fun rememberEhTv(): Boolean {
   val ctx = LocalContext.current
   return remember(ctx) {
+    val pm = ctx.packageManager
     val uiMode = ctx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
     val modoTv = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
-    val semToque = !ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
-    modoTv || semToque
+    val leanback = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    val semToque = !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    val semTelefonia = !pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY) &&
+      ctx.resources.configuration.navigation == Configuration.NAVIGATION_DPAD
+    modoTv || leanback || semToque || semTelefonia
   }
 }
 
@@ -80,13 +114,13 @@ fun rememberEhTv(): Boolean {
  * forma de o aplicativo e o site continuarem parecendo a mesma casa.
  */
 object Cor {
-  val bg = Color(0xFF0F172A)
-  val bgSoft = Color(0xFF141F36)
-  val panel = Color(0xFF18233C)
-  val line = Color(0xFF1E293B)
-  val lineSoft = Color(0xFF243150)
-  val text = Color(0xFFF1F5F9)
-  val muted = Color(0xFF94A3B8)
+  val bg = Color(0xFF090A0F)
+  val bgSoft = Color(0xFF13151D)
+  val panel = Color(0xFF181B24)
+  val line = Color(0xFF222633)
+  val lineSoft = Color(0xFF2D3242)
+  val text = Color(0xFFF8FAFC)
+  val muted = Color(0xFFA1A7B5)
   val accent = Color(0xFF38BDF8)
   val accentStrong = Color(0xFF0EA5E9)
   val hls = Color(0xFFA78BFA)
@@ -94,9 +128,9 @@ object Cor {
   val warn = Color(0xFFFBBF24)
   val danger = Color(0xFFF87171)
 
-  /** A cor do texto dentro do botao primario, no site. */
-  val sobreAccent = Color(0xFF04131F)
-  val placeholder = Color(0xFF64748B)
+  /** A cor do texto dentro do botao primario. */
+  val sobreAccent = Color(0xFF06101B)
+  val placeholder = Color(0xFF6B7280)
 }
 
 /** --radius: 10px */
@@ -123,42 +157,53 @@ fun Botao(
   jeito: Jeito = Jeito.COMUM,
   pequeno: Boolean = false,
   ligado: Boolean = true,
+  pilula: Boolean = false,
   aoTocar: () -> Unit
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
   val hovered by fonte.collectIsHoveredAsState()
   val destaque = focado || hovered
+  val forma = if (pilula) raioPilula else raio8
 
   val fundo = when (jeito) {
-    Jeito.PRIMARIO -> if (destaque) Cor.accent else Cor.accentStrong
-    Jeito.FANTASMA -> Color.Transparent
+    Jeito.PRIMARIO -> if (pilula) {
+      if (destaque) Color.White else Color(0xFFE5E7EB)
+    } else {
+      if (destaque) Cor.accent else Cor.accentStrong
+    }
+    Jeito.FANTASMA -> if (destaque) Color(0x28FFFFFF) else Color.Transparent
     Jeito.PERIGO -> if (destaque) Color(0xFF991B1B) else Color(0xFF7F1D1D)
-    Jeito.COMUM -> if (destaque) Cor.line else Cor.bgSoft
+    Jeito.COMUM -> if (pilula) {
+      if (destaque) Color(0x44FFFFFF) else Color(0x29FFFFFF)
+    } else {
+      if (destaque) Cor.line else Cor.bgSoft
+    }
   }
   val letra = when (jeito) {
-    Jeito.PRIMARIO -> Cor.sobreAccent
+    Jeito.PRIMARIO -> if (pilula) Color(0xFF090A0F) else Cor.sobreAccent
     Jeito.FANTASMA -> if (destaque) Cor.text else Cor.muted
     Jeito.PERIGO -> Cor.text
-    Jeito.COMUM -> Cor.text
+    Jeito.COMUM -> Color.White
   }
   val borda = when (jeito) {
-    Jeito.PRIMARIO -> if (destaque) Cor.accent else Cor.accentStrong
-    Jeito.FANTASMA -> Color.Transparent
-    Jeito.PERIGO -> Color(0xFF991B1B)
-    Jeito.COMUM -> if (destaque) Cor.accentStrong else Cor.lineSoft
+    Jeito.PRIMARIO -> if (destaque) Color.White else if (pilula) Color(0xFFE5E7EB) else Cor.accentStrong
+    Jeito.FANTASMA -> if (destaque) Color.White else Color.Transparent
+    Jeito.PERIGO -> if (destaque) Color.White else Color(0xFF991B1B)
+    Jeito.COMUM -> if (destaque) Color.White else Cor.lineSoft
   }
 
   Box(
     modifier = modifier
       .alpha(if (ligado) 1f else 0.55f)
-      .border(1.dp, borda, raio8)
-      .background(fundo, raio8)
+      .border(if (destaque) 2.dp else 1.dp, borda, forma)
+      .background(fundo, forma)
       .hoverable(enabled = ligado, interactionSource = fonte)
       .focusable(enabled = ligado, interactionSource = fonte)
+      .aoConfirmarTecla(habilitado = ligado, aoConfirmar = aoTocar)
       .clickable(enabled = ligado, interactionSource = fonte, indication = null) { aoTocar() }
       .padding(
-        horizontal = if (pequeno) 12.dp else 14.dp,
+        horizontal = if (pequeno) 14.dp else 18.dp,
         vertical = if (pequeno) 8.dp else 11.dp
       ),
     contentAlignment = Alignment.Center
@@ -167,7 +212,7 @@ fun Botao(
       texto,
       color = letra,
       fontSize = if (pequeno) 13.sp else 14.sp,
-      fontWeight = FontWeight.SemiBold,
+      fontWeight = FontWeight.Bold,
       maxLines = 1
     )
   }
@@ -191,6 +236,7 @@ fun BotaoTexto(
     modifier = modifier
       .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
+      .aoConfirmarTecla(aoConfirmar = aoTocar)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() }
       .padding(vertical = 6.dp, horizontal = 4.dp)
   )
@@ -454,8 +500,16 @@ fun LogoDoTitulo(
     }
 
     if (temLogo) {
+      val ctxLogo = LocalContext.current
+      val pedidoLogo = remember(logoUrl) {
+        ImageRequest.Builder(ctxLogo)
+          .data(logoUrl)
+          .size(360, 140)
+          .precision(Precision.INEXACT)
+          .build()
+      }
       AsyncImage(
-        model = logoUrl,
+        model = pedidoLogo,
         contentDescription = titulo,
         contentScale = ContentScale.Fit,
         alignment = Alignment.CenterStart,
@@ -467,5 +521,73 @@ fun LogoDoTitulo(
           .alpha(if (carregou) 1f else 0f)
       )
     }
+  }
+}
+
+/** Selo oficial de classificacao indicativa brasileira (AL, A10, A12, A14, A16, A18), estilo Netflix. */
+@Composable
+fun SeloClassificacao(
+  selo: String,
+  compacto: Boolean = false,
+  modifier: Modifier = Modifier
+) {
+  val norm = selo.trim().uppercase()
+  val fundo = when {
+    norm == "AL" || norm == "L" -> Color(0xFF0C9447)
+    norm.contains("10") -> Color(0xFF0A7EC2)
+    norm.contains("12") -> Color(0xFFF5C518)
+    norm.contains("14") -> Color(0xFFE67E22)
+    norm.contains("16") -> Color(0xFFD92B2B)
+    norm.contains("18") -> Color(0xFF141414)
+    else -> Color(0xFF334155)
+  }
+  val corTexto = if (norm.contains("12")) Color(0xFF111111) else Color.White
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(3.dp))
+      .background(fundo)
+      .then(
+        if (norm.contains("18")) {
+          Modifier.border(0.75.dp, Color(0x66FFFFFF), RoundedCornerShape(3.dp))
+        } else {
+          Modifier
+        }
+      )
+      .padding(
+        horizontal = if (compacto) 4.dp else 5.dp,
+        vertical = if (compacto) 1.dp else 1.5.dp
+      ),
+    contentAlignment = Alignment.Center
+  ) {
+    Text(
+      text = norm,
+      color = corTexto,
+      fontSize = if (compacto) 8.5.sp else 9.5.sp,
+      fontWeight = FontWeight.Black,
+      lineHeight = if (compacto) 10.sp else 11.sp
+    )
+  }
+}
+
+/** Monograma discreto da MovFlix no canto dos cartoes expandidos (analogamente ao N no canto). */
+@Composable
+fun EmblemaMovFlix(
+  compacto: Boolean = false,
+  modifier: Modifier = Modifier
+) {
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(4.dp))
+      .background(Color(0x99090A0F))
+      .padding(horizontal = if (compacto) 5.dp else 6.dp, vertical = 2.dp),
+    contentAlignment = Alignment.Center
+  ) {
+    Text(
+      text = "M",
+      color = Cor.accent,
+      fontSize = if (compacto) 11.sp else 14.sp,
+      fontWeight = FontWeight.Black,
+      letterSpacing = (-0.5).sp
+    )
   }
 }

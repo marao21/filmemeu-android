@@ -63,7 +63,7 @@ fun AberturaMovFlix(
   val zoomM = remember { Animatable(0f) }
   var esperandoVideo by remember { mutableStateOf(false) }
 
-  // Pulso suave do brilho azul enquanto o "M" aguarda o buffer do servidor.
+  // Pulso suave do brilho azul e do nome "MovFlix" enquanto aguarda o carregamento.
   val pulsoInfinito = rememberInfiniteTransition(label = "pulso_m")
   val pulso by pulsoInfinito.animateFloat(
     initialValue = 0.88f,
@@ -79,30 +79,29 @@ fun AberturaMovFlix(
     // Fase 1: aparece "MovFlix" completo com presenca cinematografica.
     entrada.animateTo(
       targetValue = 1f,
-      animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
-    )
-    delay(520)
-
-    // Fase 2: fecha "ovFlix" deixando somente o "M" centralizado.
-    recolherNome.animateTo(
-      targetValue = 1f,
-      animationSpec = tween(durationMillis = 540, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f))
+      animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
     )
 
-    // Aguarda o filme ficar pronto em segundo plano mantendo o "M" pulsando no centro.
+    // Mantem o nome completo "MovFlix" pulsando ate o video/tela estar pronto para entrar.
     esperandoVideo = true
     if (!prontoAtual) {
       snapshotFlow { prontoAtual }.first { it }
     } else {
-      delay(220)
+      delay(320)
     }
     esperandoVideo = false
+
+    // Fase 2: ao entrar, recolhe "ovFlix" para o "M" e ja faz o zoom direto para dentro.
+    recolherNome.animateTo(
+      targetValue = 1f,
+      animationSpec = tween(durationMillis = 360, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f))
+    )
 
     // Fase 3: inicia o video e faz o zoom estilo Netflix atraves do "M".
     aoZoomAtual()
     zoomM.animateTo(
       targetValue = 1f,
-      animationSpec = tween(durationMillis = 680, easing = CubicBezierEasing(0.35f, 0f, 0.15f, 1f))
+      animationSpec = tween(durationMillis = 560, easing = CubicBezierEasing(0.35f, 0f, 0.15f, 1f))
     )
     aoTerminarAtual()
   }

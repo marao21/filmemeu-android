@@ -1,12 +1,18 @@
 package com.filmemeu.app.ui
 
 import android.webkit.WebView
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.relocation.BringIntoViewResponder
+import androidx.compose.foundation.relocation.bringIntoViewResponder
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -40,6 +46,7 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -58,6 +66,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -98,18 +107,20 @@ import kotlinx.coroutines.launch
  *   3) "+ Minha lista" / "✓ Na minha lista"
  * - Foco inicial sempre no botao principal de assistir; apertar para baixo desce para Relacionados.
  */
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun TelaDetalhe(
   item: Item,
   abaAtual: Int,
+  aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
   aoTrocarAba: (Int) -> Unit,
   aoAbrirBusca: () -> Unit,
   aoTrocarPerfil: () -> Unit,
   aoSair: () -> Unit,
   aoVoltar: () -> Unit,
   aoAssistir: (temporada: Int, episodio: Int, posicao: Long, iniciarDoInicio: Boolean) -> Unit,
-  aoAbrirOutro: (Item) -> Unit
+  aoAbrirOutro: (Item) -> Unit,
+  aoAbrirAtualizacao: (() -> Unit)? = null
 ) {
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -131,6 +142,7 @@ fun TelaDetalhe(
   val inputMode = LocalInputModeManager.current
   val estadoRolagem = rememberScrollState()
   val estadoRelacionados = rememberLazyListState()
+  var focarCabecalho by remember(item.id) { mutableStateOf<(() -> Unit)?>(null) }
   val focoVoltar = remember(item.id) { FocusRequester() }
   val focoAssistir = remember(item.id) { FocusRequester() }
   val focoEpisodios = remember(item.id) { FocusRequester() }
@@ -138,9 +150,23 @@ fun TelaDetalhe(
   val focoMinhaLista = remember(item.id) { FocusRequester() }
   val focoPrimeiroRelacionado = remember(item.id) { FocusRequester() }
 
+  var detalheTemFoco by remember(item.id) { mutableStateOf(false) }
   var assistirFocado by remember(item.id) { mutableStateOf(false) }
   var minhaListaFocada by remember(item.id) { mutableStateOf(false) }
   var relacionadoFocado by remember(item.id) { mutableStateOf(false) }
+  var emRelacionados by remember(item.id) { mutableStateOf(false) }
+  var recuperarFocoEpisodios by remember(item.id) { mutableStateOf<(() -> Unit)?>(null) }
+
+  LaunchedEffect(item.id, episodiosAbertos) {
+    aoRegistrarRecuperarFoco {
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      if (episodiosAbertos) {
+        recuperarFocoEpisodios?.invoke()
+      } else {
+        runCatching { focoAssistir.requestFocus() }
+      }
+    }
+  }
 
   // Atualiza automaticamente o ponto de parada ao voltar do player.
   DisposableEffect(lifecycleOwner, trailerWebView, episodiosAbertos) {
@@ -165,13 +191,29 @@ fun TelaDetalhe(
     }
   }
 
-  // Ao abrir o titulo ou voltar da tela de episodios, foca o botao principal na TV Box.
-  LaunchedEffect(item.id, episodiosAbertos, ehTv) {
+  // Mantem a rolagem da tela de informacoes travada no topo na TV Box enquanto nao entrar em Relacionados.
+  LaunchedEffect(ehTv, item.id) {
+    if (!ehTv) return@LaunchedEffect
+    snapshotFlow {
+      Triple(estadoRolagem.value, estadoRolagem.isScrollInProgress, emRelacionados)
+    }.collect { (valor, rolando, nosRelacionados) ->
+      if (!nosRelacionados && valor != 0 && !rolando) {
+        estadoRolagem.scrollTo(0)
+      }
+    }
+  }
+
+  // Ao abrir o titulo, voltar do player ou voltar da tela de episodios, foca o botao principal na TV Box.
+  LaunchedEffect(item.id, episodiosAbertos, ehTv, recarregarProgresso) {
     if (episodiosAbertos) return@LaunchedEffect
-    estadoRolagem.scrollTo(0)
-    if (!ehTv || inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+    if (recarregarProgresso == 0) {
+      emRelacionados = false
+      estadoRolagem.scrollTo(0)
+    }
+    if (!ehTv) return@LaunchedEffect
+    runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
     repeat(8) {
-      if (!assistirFocado) {
+      if (!detalheTemFoco && !assistirFocado) {
         delay(24)
         runCatching { focoAssistir.requestFocus() }
       }
@@ -259,6 +301,7 @@ fun TelaDetalhe(
 
   fun descerParaRelacionados() {
     if (parecidos.isEmpty()) return
+    emRelacionados = true
     escopo.launch {
       if (estadoRelacionados.firstVisibleItemIndex > 0 ||
         estadoRelacionados.firstVisibleItemScrollOffset > 0
@@ -276,6 +319,7 @@ fun TelaDetalhe(
   }
 
   fun subirParaAssistir() {
+    emRelacionados = false
     escopo.launch {
       estadoRolagem.animateScrollTo(0)
       repeat(8) {
@@ -288,7 +332,9 @@ fun TelaDetalhe(
   }
 
   fun subirParaMinhaLista() {
+    emRelacionados = false
     escopo.launch {
+      runCatching { focoMinhaLista.requestFocus() }
       estadoRolagem.animateScrollTo(0)
       repeat(8) {
         if (!minhaListaFocada) {
@@ -299,10 +345,26 @@ fun TelaDetalhe(
     }
   }
 
+  fun subirParaVoltar() {
+    emRelacionados = false
+    escopo.launch {
+      estadoRolagem.animateScrollTo(0)
+      repeat(6) {
+        runCatching { focoVoltar.requestFocus() }
+        delay(24)
+      }
+    }
+  }
+
   val alphaTrailer by animateFloatAsState(
     targetValue = if (trailerPronto) 1f else 0f,
     label = "trailer_alpha"
   )
+
+  BackHandler(enabled = !episodiosAbertos) {
+    pausarTrailerAntesDeSair()
+    aoVoltar()
+  }
 
   BoxWithConstraints(Modifier.fillMaxSize().background(Cor.bg)) {
     val retrato = maxWidth < 600.dp
@@ -319,6 +381,7 @@ fun TelaDetalhe(
         recarregarVersao = recarregarProgresso,
         compacto = compacto,
         retrato = retrato,
+        aoRegistrarRecuperarFoco = { recuperarFocoEpisodios = it },
         aoVoltar = { episodiosAbertos = false },
         aoEscolherEpisodio = { temp, ep, pos ->
           pausarTrailerAntesDeSair()
@@ -328,20 +391,46 @@ fun TelaDetalhe(
       return@BoxWithConstraints
     }
 
-    Column(Modifier.fillMaxSize().background(Cor.bg)) {
+    Column(
+      Modifier
+        .fillMaxSize()
+        .background(Cor.bg)
+        .onFocusChanged { detalheTemFoco = it.hasFocus }
+        .onPreviewKeyEvent { evento ->
+          if (!detalheTemFoco && evento.type == KeyEventType.KeyDown) {
+            when (evento.key) {
+              Key.DirectionUp -> {
+                runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+                runCatching { focoVoltar.requestFocus() }
+                true
+              }
+              Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.DirectionCenter, Key.Enter -> {
+                runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+                runCatching { focoAssistir.requestFocus() }
+                true
+              }
+              else -> false
+            }
+          } else {
+            false
+          }
+        }
+    ) {
       CabecalhoMovFlix(
         abaSelecionada = abaAtual,
         buscaAberta = false,
         compacto = compacto,
         retrato = retrato,
         trocarAbaAoFocar = false,
+        aoRegistrarFocarCabecalho = { focarCabecalho = it },
         aoFocarCabecalho = {
           if (inputMode.inputMode != InputMode.Touch) {
+            emRelacionados = false
             escopo.launch { estadoRolagem.animateScrollTo(0) }
           }
         },
         aoDescerDoCabecalho = {
-          subirParaAssistir()
+          subirParaVoltar()
           true
         },
         aoAbrirBusca = {
@@ -359,9 +448,35 @@ fun TelaDetalhe(
         aoSair = {
           pausarTrailerAntesDeSair()
           aoSair()
-        }
+        },
+        aoAbrirAtualizacao = aoAbrirAtualizacao
       )
 
+      val specPadraoDetalhe = LocalBringIntoViewSpec.current
+      val specDetalheTv = remember(specPadraoDetalhe, ehTv) {
+        if (!ehTv) {
+          specPadraoDetalhe
+        } else {
+          object : BringIntoViewSpec {
+            override fun calculateScrollDistance(
+              offset: Float,
+              size: Float,
+              containerSize: Float
+            ): Float = 0f
+          }
+        }
+      }
+
+      val bloquearBringIntoViewDetalheHero = remember(ehTv) {
+        object : BringIntoViewResponder {
+          override fun calculateRectForParent(localRect: Rect): Rect = localRect
+          override suspend fun bringChildIntoView(localRect: () -> Rect?) {
+            // Impede auto-rolagem da coluna de detalhes ao navegar pelos botoes do Hero na TV Box.
+          }
+        }
+      }
+
+      CompositionLocalProvider(LocalBringIntoViewSpec provides specDetalheTv) {
       Column(
         Modifier
           .weight(1f)
@@ -371,6 +486,7 @@ fun TelaDetalhe(
         Box(
           Modifier
             .fillMaxWidth()
+            .then(if (ehTv) Modifier.bringIntoViewResponder(bloquearBringIntoViewDetalheHero) else Modifier)
             .heightIn(min = alturaHeroMin)
             .background(Color(0xFF070C17))
         ) {
@@ -422,24 +538,35 @@ fun TelaDetalhe(
               .align(Alignment.CenterStart)
               .padding(
                 horizontal = if (compacto) 16.dp else 30.dp,
-                vertical = if (compacto) 14.dp else 24.dp
+                vertical = if (compacto) 12.dp else 18.dp
               )
           ) {
             BotaoVoltarCatalogo(
               compacto = compacto,
               modifier = Modifier
                 .focusRequester(focoVoltar)
+                .onFocusChanged { if (it.hasFocus && ehTv) emRelacionados = false }
                 .focusProperties { down = focoAssistir }
+                .onPreviewKeyEvent { evento ->
+                  if (evento.type == KeyEventType.KeyDown && evento.key == Key.DirectionUp) {
+                    emRelacionados = false
+                    escopo.launch { estadoRolagem.animateScrollTo(0) }
+                    focarCabecalho?.invoke()
+                    true
+                  } else {
+                    false
+                  }
+                }
             ) {
               pausarTrailerAntesDeSair()
               aoVoltar()
             }
-            Vao(if (compacto) 10 else 14)
+            Vao(if (compacto) 8 else 12)
 
             LogoDoTitulo(
               titulo = itemAtual.titulo,
               logoUrl = itemAtual.logo,
-              alturaMaxima = if (retrato) 64.dp else if (compacto) 58.dp else 90.dp,
+              alturaMaxima = if (retrato) 64.dp else if (compacto) 56.dp else 84.dp,
               larguraMaxima = if (retrato) 280.dp else if (compacto) 240.dp else 360.dp,
               tamanhoFonteFallback = if (compacto || retrato) 24.sp else 34.sp,
               modifier = Modifier
@@ -511,7 +638,7 @@ fun TelaDetalhe(
               )
             }
 
-            Vao(if (compacto) 12 else 18)
+            Vao(if (compacto) 10 else 14)
 
             if (item.tipo.ehSerie) {
               // Layout estilo Netflix TV (um botao abaixo do outro):
@@ -529,7 +656,10 @@ fun TelaDetalhe(
                   focoModifier = Modifier
                     .testTag("detail_watch_button")
                     .focusRequester(focoAssistir)
-                    .onFocusChanged { assistirFocado = it.hasFocus }
+                    .onFocusChanged {
+                      assistirFocado = it.hasFocus
+                      if (it.hasFocus && ehTv) emRelacionados = false
+                    }
                     .focusProperties {
                       up = focoVoltar
                       down = focoEpisodios
@@ -546,6 +676,7 @@ fun TelaDetalhe(
                   compacto = compacto,
                   modifier = Modifier
                     .focusRequester(focoEpisodios)
+                    .onFocusChanged { if (it.hasFocus && ehTv) emRelacionados = false }
                     .focusProperties {
                       up = focoAssistir
                       down = focoMinhaLista
@@ -562,18 +693,22 @@ fun TelaDetalhe(
                   compacto = compacto,
                   modifier = Modifier
                     .focusRequester(focoMinhaLista)
-                    .onFocusChanged { minhaListaFocada = it.hasFocus }
+                    .onFocusChanged {
+                      minhaListaFocada = it.hasFocus
+                      if (it.hasFocus && ehTv) emRelacionados = false
+                    }
                     .focusProperties {
                       up = focoEpisodios
                       if (parecidos.isNotEmpty()) down = focoPrimeiroRelacionado
                     }
                     .onPreviewKeyEvent { evento ->
-                      if (evento.type == KeyEventType.KeyDown &&
-                        evento.key == Key.DirectionDown &&
-                        parecidos.isNotEmpty()
-                      ) {
-                        descerParaRelacionados()
-                        true
+                      if (evento.type == KeyEventType.KeyDown && evento.key == Key.DirectionDown) {
+                        if (parecidos.isNotEmpty()) {
+                          descerParaRelacionados()
+                          true
+                        } else {
+                          ehTv
+                        }
                       } else {
                         false
                       }
@@ -599,7 +734,10 @@ fun TelaDetalhe(
                   focoModifier = Modifier
                     .testTag("detail_watch_button")
                     .focusRequester(focoAssistir)
-                    .onFocusChanged { assistirFocado = it.hasFocus }
+                    .onFocusChanged {
+                      assistirFocado = it.hasFocus
+                      if (it.hasFocus && ehTv) emRelacionados = false
+                    }
                     .focusProperties {
                       up = focoVoltar
                       down = if (temReiniciar) focoReiniciar else focoMinhaLista
@@ -617,6 +755,7 @@ fun TelaDetalhe(
                     compacto = compacto,
                     modifier = Modifier
                       .focusRequester(focoReiniciar)
+                      .onFocusChanged { if (it.hasFocus && ehTv) emRelacionados = false }
                       .focusProperties {
                         up = focoAssistir
                         down = focoMinhaLista
@@ -634,18 +773,22 @@ fun TelaDetalhe(
                   compacto = compacto,
                   modifier = Modifier
                     .focusRequester(focoMinhaLista)
-                    .onFocusChanged { minhaListaFocada = it.hasFocus }
+                    .onFocusChanged {
+                      minhaListaFocada = it.hasFocus
+                      if (it.hasFocus && ehTv) emRelacionados = false
+                    }
                     .focusProperties {
                       up = if (temReiniciar) focoReiniciar else focoAssistir
                       if (parecidos.isNotEmpty()) down = focoPrimeiroRelacionado
                     }
                     .onPreviewKeyEvent { evento ->
-                      if (evento.type == KeyEventType.KeyDown &&
-                        evento.key == Key.DirectionDown &&
-                        parecidos.isNotEmpty()
-                      ) {
-                        descerParaRelacionados()
-                        true
+                      if (evento.type == KeyEventType.KeyDown && evento.key == Key.DirectionDown) {
+                        if (parecidos.isNotEmpty()) {
+                          descerParaRelacionados()
+                          true
+                        } else {
+                          ehTv
+                        }
                       } else {
                         false
                       }
@@ -659,7 +802,12 @@ fun TelaDetalhe(
         }
 
         if (parecidos.isNotEmpty()) {
-          Column(Modifier.padding(top = if (compacto) 14.dp else 20.dp, bottom = 30.dp)) {
+          Column(
+            Modifier.padding(
+              top = if (compacto) 14.dp else 20.dp,
+              bottom = if (!ehTv) 104.dp else 30.dp
+            )
+          ) {
             Text(
               "Relacionados",
               color = Cor.text,
@@ -670,46 +818,78 @@ fun TelaDetalhe(
                 bottom = if (compacto) 8.dp else 12.dp
               )
             )
-            LazyRow(
-              state = estadoRelacionados,
-              contentPadding = PaddingValues(horizontal = if (compacto) 14.dp else 24.dp),
-              horizontalArrangement = Arrangement.spacedBy(if (compacto) 10.dp else 14.dp),
-              modifier = Modifier
-                .onFocusChanged { estado ->
-                  relacionadoFocado = estado.hasFocus
-                  if (estado.hasFocus) {
-                    escopo.launch { estadoRolagem.animateScrollTo(estadoRolagem.maxValue) }
-                  }
-                }
-                .onPreviewKeyEvent { evento ->
-                  if (evento.type == KeyEventType.KeyDown) {
-                    when (evento.key) {
-                      Key.DirectionUp -> {
-                        subirParaMinhaLista()
-                        true
-                      }
-                      Key.DirectionDown -> true
-                      else -> false
+            CompositionLocalProvider(LocalBringIntoViewSpec provides specPadraoDetalhe) {
+              LazyRow(
+                state = estadoRelacionados,
+                contentPadding = PaddingValues(horizontal = if (compacto) 14.dp else 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compacto) 10.dp else 14.dp),
+                modifier = Modifier
+                  .onFocusChanged { estado ->
+                    relacionadoFocado = estado.hasFocus
+                    if (estado.hasFocus) {
+                      emRelacionados = true
+                      escopo.launch { estadoRolagem.animateScrollTo(estadoRolagem.maxValue) }
                     }
-                  } else {
-                    false
                   }
-                }
-            ) {
-              itemsIndexed(parecidos) { idx, p ->
-                Cartaz(
-                  item = p,
-                  largura = larguraCard,
-                  modifier = if (idx == 0) Modifier.focusRequester(focoPrimeiroRelacionado) else Modifier
-                ) {
-                  pausarTrailerAntesDeSair()
-                  aoAbrirOutro(p)
+                  .onPreviewKeyEvent { evento ->
+                    if (evento.type == KeyEventType.KeyDown) {
+                      when (evento.key) {
+                        Key.DirectionUp -> {
+                          subirParaMinhaLista()
+                          true
+                        }
+                        Key.DirectionDown -> true
+                        else -> false
+                      }
+                    } else {
+                      false
+                    }
+                  }
+              ) {
+                itemsIndexed(parecidos) { idx, p ->
+                  Cartaz(
+                    item = p,
+                    largura = larguraCard,
+                    modifier = if (idx == 0) Modifier.focusRequester(focoPrimeiroRelacionado) else Modifier
+                  ) {
+                    pausarTrailerAntesDeSair()
+                    aoAbrirOutro(p)
+                  }
                 }
               }
             }
           }
+        } else if (!ehTv) {
+          Spacer(Modifier.height(104.dp))
         }
       }
+      }
+    }
+
+    if (!ehTv) {
+      BarraInferiorSmartphone(
+        abaSelecionada = abaAtual,
+        buscaAberta = false,
+        naGrade = false,
+        emDetalhe = true,
+        aoIrInicio = {
+          pausarTrailerAntesDeSair()
+          aoTrocarAba(0)
+        },
+        aoAbrirCatalogoShorts = {
+          pausarTrailerAntesDeSair()
+          aoTrocarAba(ABA_SHORTS)
+        },
+        aoAbrirBusca = {
+          pausarTrailerAntesDeSair()
+          aoAbrirBusca()
+        },
+        aoAbrirMinha = {
+          pausarTrailerAntesDeSair()
+          aoTrocarAba(ABA_MINHA)
+        },
+        modifier = Modifier.align(Alignment.BottomCenter)
+      )
     }
   }
 }

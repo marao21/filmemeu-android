@@ -28,7 +28,7 @@ object Tmdb {
 
   private const val IMG = "https://image.tmdb.org/t/p/w342"
   private const val IMG_STILL = "https://image.tmdb.org/t/p/w500"
-  private const val IMG_LOGO = "https://image.tmdb.org/t/p/w500"
+  private const val IMG_LOGO = "https://image.tmdb.org/t/p/w300"
   private const val IMG_LARGA = "https://image.tmdb.org/t/p/w780"
 
   private const val ANIME_GENERO = "16"
@@ -95,6 +95,7 @@ object Tmdb {
   private const val TTL_DISCO_MS = 30L * 60L * 1000L // 30 minutos
 
   private val cache = ConcurrentHashMap<String, JSONObject>()
+  private val emAndamento = ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<JSONObject>>()
   @Volatile
   private var dirCache: File? = null
 
@@ -162,22 +163,41 @@ object Tmdb {
     val chave = url.toString()
     cache[chave]?.let { return it }
 
-    if (usarDisco) {
-      lerDisco(chave)?.let { salvo ->
-        cache[chave] = salvo
-        return salvo
-      }
+    emAndamento[chave]?.let { existente ->
+      return existente.await()
     }
 
-    val texto = Http.texto(
-      chave,
-      mapOf("apikey" to PUBLICA, "Authorization" to "Bearer " + PUBLICA)
-    )
-    val resposta = JSONObject(texto)
-    if (cache.size > 220) cache.clear()
-    cache[chave] = resposta
-    if (usarDisco) gravarDisco(chave, texto)
-    return resposta
+    val promessa = kotlinx.coroutines.CompletableDeferred<JSONObject>()
+    val anterior = emAndamento.putIfAbsent(chave, promessa)
+    if (anterior != null) {
+      return anterior.await()
+    }
+
+    try {
+      if (usarDisco) {
+        lerDisco(chave)?.let { salvo ->
+          cache[chave] = salvo
+          promessa.complete(salvo)
+          return salvo
+        }
+      }
+
+      val texto = Http.texto(
+        chave,
+        mapOf("apikey" to PUBLICA, "Authorization" to "Bearer " + PUBLICA)
+      )
+      val resposta = JSONObject(texto)
+      if (cache.size > 220) cache.clear()
+      cache[chave] = resposta
+      if (usarDisco) gravarDisco(chave, texto)
+      promessa.complete(resposta)
+      return resposta
+    } catch (e: Throwable) {
+      promessa.completeExceptionally(e)
+      throw e
+    } finally {
+      emAndamento.remove(chave, promessa)
+    }
   }
 
   private fun enc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
@@ -229,6 +249,24 @@ object Tmdb {
     val fundo = cru.optString("backdrop_path").takeIf { it.isNotEmpty() && it != "null" }
     val nota = cru.optDouble("vote_average", 0.0)
 
+    val runtimeMin = cru.optInt("runtime", 0)
+    val numTemps = cru.optInt("number_of_seasons", 0)
+    val numEps = cru.optInt("number_of_episodes", 0)
+    val duracaoTexto = when {
+      tipo == Tipo.FILME && runtimeMin > 0 -> {
+        val h = runtimeMin / 60
+        val m = runtimeMin % 60
+        when {
+          h > 0 && m > 0 -> "${h}h${m}min"
+          h > 0 -> "${h}h"
+          else -> "${m}min"
+        }
+      }
+      tipo.ehSerie && numTemps == 1 -> if (numEps in 2..12) "Minissérie" else "1 temporada"
+      tipo.ehSerie && numTemps > 1 -> "$numTemps temporadas"
+      else -> null
+    }
+
     return Item(
       id = cru.optInt("id"),
       tipo = tipo,
@@ -239,7 +277,8 @@ object Tmdb {
       fundo = if (fundo != null) IMG_LARGA + fundo else null,
       sinopse = cru.optString("overview"),
       categoria = categoriaPrincipal(cru, tipo),
-      logo = extrairLogo(cru)
+      logo = extrairLogo(cru),
+      duracaoTexto = duracaoTexto
     )
   }
 
@@ -556,7 +595,7 @@ object Tmdb {
     return pedir(
       "/" + tipo.tmdb + "/" + id,
       mapOf(
-        "append_to_response" to "$appendRating,images",
+        "append_to_response" to "$appendRating,images,external_ids",
         "include_image_language" to "pt,en,null"
       )
     )
@@ -569,11 +608,33 @@ object Tmdb {
     return normalizar(resposta, tipo)
   }
 
+  /** Busca detalhes + classificacao indicativa em uma unica chamada para o card em foco. */
+  suspend fun enriquecerFoco(tipo: Tipo, id: Int): Pair<Item?, ClassificacaoIndicativa?> {
+    if (id <= 0) return null to null
+    val resposta = pedirCompleto(tipo, id)
+    val item = normalizar(resposta, tipo)
+    val cls = runCatching { extrairClassificacao(resposta) }.getOrNull()
+    return item to cls
+  }
+
   /** Busca a URL da logo oficial PNG do titulo no TMDB (reaproveita o cache de detalhe/classificacao). */
   suspend fun logo(tipo: Tipo, id: Int): String? {
     if (id <= 0) return null
     return try {
       extrairLogo(pedirCompleto(tipo, id))
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  /** Busca o IMDb ID oficial (ex: tt0137523) para localizar legendas sincronizadas. */
+  suspend fun imdbId(tipo: Tipo, id: Int): String? {
+    if (id <= 0) return null
+    return try {
+      val resp = pedirCompleto(tipo, id)
+      resp.optJSONObject("external_ids")?.optString("imdb_id")
+        ?.takeIf { it.startsWith("tt") }
+        ?: resp.optString("imdb_id").takeIf { it.startsWith("tt") }
     } catch (_: Exception) {
       null
     }
@@ -704,100 +765,101 @@ object Tmdb {
   suspend fun classificacao(tipo: Tipo, id: Int): ClassificacaoIndicativa? {
     if (id <= 0) return null
     return try {
-      val resposta = pedirCompleto(tipo, id)
-      val generosIds = HashSet<Int>()
-      val arrGen = resposta.optJSONArray("genres")
-      if (arrGen != null) {
-        for (i in 0 until arrGen.length()) {
-          arrGen.optJSONObject(i)?.optInt("id", 0)?.takeIf { it > 0 }?.let { generosIds.add(it) }
-        }
-      }
-
-      var certBr: String? = null
-      var certUs: String? = null
-      val descritoresCrus = LinkedHashSet<String>()
-
-      if (tipo == Tipo.FILME) {
-        val results = resposta.optJSONObject("release_dates")?.optJSONArray("results")
-        if (results != null) {
-          for (i in 0 until results.length()) {
-            val pais = results.optJSONObject(i) ?: continue
-            val iso = pais.optString("iso_3166_1").uppercase()
-            if (iso != "BR" && iso != "US") continue
-            val datas = pais.optJSONArray("release_dates") ?: continue
-            for (j in 0 until datas.length()) {
-              val d = datas.optJSONObject(j) ?: continue
-              val c = d.optString("certification").trim()
-              if (iso == "BR") {
-                if (certBr.isNullOrBlank() && c.isNotEmpty()) certBr = c
-                val descs = d.optJSONArray("descriptors")
-                if (descs != null) {
-                  for (k in 0 until descs.length()) {
-                    val txt = descs.optString(k).trim()
-                    if (txt.isNotEmpty()) descritoresCrus.add(txt)
-                  }
-                }
-              } else if (iso == "US" && certUs.isNullOrBlank() && c.isNotEmpty()) {
-                certUs = c
-              }
-            }
-          }
-        }
-      } else {
-        val results = resposta.optJSONObject("content_ratings")?.optJSONArray("results")
-        if (results != null) {
-          for (i in 0 until results.length()) {
-            val item = results.optJSONObject(i) ?: continue
-            val iso = item.optString("iso_3166_1").uppercase()
-            val rating = item.optString("rating").trim()
-            if (iso == "BR") {
-              if (certBr.isNullOrBlank() && rating.isNotEmpty()) certBr = rating
-              val descs = item.optJSONArray("descriptors")
-              if (descs != null) {
-                for (k in 0 until descs.length()) {
-                  val txt = descs.optString(k).trim()
-                  if (txt.isNotEmpty()) descritoresCrus.add(txt)
-                }
-              }
-            } else if (iso == "US" && certUs.isNullOrBlank() && rating.isNotEmpty()) {
-              certUs = rating
-            }
-          }
-        }
-      }
-
-      val idade = idadeDeCertificacaoBr(certBr)
-        ?: idadeDeCertificacaoUs(certUs)
-        ?: idadePorGeneros(generosIds)
-
-      val selo = when (idade) {
-        0 -> "AL"
-        10 -> "A10"
-        12 -> "A12"
-        14 -> "A14"
-        16 -> "A16"
-        else -> "A18"
-      }
-
-      val traduzidos = descritoresCrus
-        .mapNotNull { traduzirDescritor(it) }
-        .distinct()
-        .take(3)
-
-      val textoDescritores = if (traduzidos.isNotEmpty()) {
-        traduzidos.joinToString(", ")
-      } else {
-        descritoresPorGeneros(idade, generosIds)
-      }
-
-      ClassificacaoIndicativa(
-        selo = selo,
-        idade = idade,
-        descritores = textoDescritores
-      )
+      extrairClassificacao(pedirCompleto(tipo, id))
     } catch (_: Exception) {
       null
     }
+  }
+
+  private fun extrairClassificacao(resposta: JSONObject): ClassificacaoIndicativa {
+    val generosIds = HashSet<Int>()
+    val arrGen = resposta.optJSONArray("genres")
+    if (arrGen != null) {
+      for (i in 0 until arrGen.length()) {
+        arrGen.optJSONObject(i)?.optInt("id", 0)?.takeIf { it > 0 }?.let { generosIds.add(it) }
+      }
+    }
+
+    var certBr: String? = null
+    var certUs: String? = null
+    val descritoresCrus = LinkedHashSet<String>()
+
+    val releaseDates = resposta.optJSONObject("release_dates")?.optJSONArray("results")
+    if (releaseDates != null) {
+      for (i in 0 until releaseDates.length()) {
+        val pais = releaseDates.optJSONObject(i) ?: continue
+        val iso = pais.optString("iso_3166_1").uppercase()
+        if (iso != "BR" && iso != "US") continue
+        val datas = pais.optJSONArray("release_dates") ?: continue
+        for (j in 0 until datas.length()) {
+          val d = datas.optJSONObject(j) ?: continue
+          val c = d.optString("certification").trim()
+          if (iso == "BR") {
+            if (certBr.isNullOrBlank() && c.isNotEmpty()) certBr = c
+            val descs = d.optJSONArray("descriptors")
+            if (descs != null) {
+              for (k in 0 until descs.length()) {
+                val txt = descs.optString(k).trim()
+                if (txt.isNotEmpty()) descritoresCrus.add(txt)
+              }
+            }
+          } else if (iso == "US" && certUs.isNullOrBlank() && c.isNotEmpty()) {
+            certUs = c
+          }
+        }
+      }
+    } else {
+      val contentRatings = resposta.optJSONObject("content_ratings")?.optJSONArray("results")
+      if (contentRatings != null) {
+        for (i in 0 until contentRatings.length()) {
+          val item = contentRatings.optJSONObject(i) ?: continue
+          val iso = item.optString("iso_3166_1").uppercase()
+          val rating = item.optString("rating").trim()
+          if (iso == "BR") {
+            if (certBr.isNullOrBlank() && rating.isNotEmpty()) certBr = rating
+            val descs = item.optJSONArray("descriptors")
+            if (descs != null) {
+              for (k in 0 until descs.length()) {
+                val txt = descs.optString(k).trim()
+                if (txt.isNotEmpty()) descritoresCrus.add(txt)
+              }
+            }
+          } else if (iso == "US" && certUs.isNullOrBlank() && rating.isNotEmpty()) {
+            certUs = rating
+          }
+        }
+      }
+    }
+
+    val idade = idadeDeCertificacaoBr(certBr)
+      ?: idadeDeCertificacaoUs(certUs)
+      ?: idadePorGeneros(generosIds)
+
+    val selo = when (idade) {
+      0 -> "AL"
+      10 -> "A10"
+      12 -> "A12"
+      14 -> "A14"
+      16 -> "A16"
+      else -> "A18"
+    }
+
+    val traduzidos = descritoresCrus
+      .mapNotNull { traduzirDescritor(it) }
+      .distinct()
+      .take(3)
+
+    val textoDescritores = if (traduzidos.isNotEmpty()) {
+      traduzidos.joinToString(", ")
+    } else {
+      descritoresPorGeneros(idade, generosIds)
+    }
+
+    return ClassificacaoIndicativa(
+      selo = selo,
+      idade = idade,
+      descritores = textoDescritores
+    )
   }
 
   private fun idadeDeCertificacaoBr(cert: String?): Int? {

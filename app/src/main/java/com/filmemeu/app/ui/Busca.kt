@@ -363,6 +363,7 @@ fun TelaBusca(
   }
 
   BoxWithConstraints(Modifier.fillMaxSize().background(Cor.bg)) {
+    val ehTv = rememberEhTv()
     val retrato = maxWidth < 600.dp
     val compacto = maxHeight < 460.dp || maxWidth < 740.dp
     val larguraTeclado = if (compacto) 216.dp else 258.dp
@@ -592,7 +593,7 @@ fun TelaBusca(
               LazyVerticalGrid(
                 columns = GridCells.Adaptive(larguraCard.dp),
                 state = estadoGrade,
-                contentPadding = PaddingValues(top = 2.dp, bottom = 20.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = if (!ehTv) 104.dp else 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
@@ -976,7 +977,12 @@ fun TelaBusca(
             LazyVerticalGrid(
               columns = GridCells.Adaptive(larguraCard.dp),
               state = estadoGrade,
-              contentPadding = PaddingValues(start = 4.dp, top = 4.dp, end = 4.dp, bottom = 20.dp),
+              contentPadding = PaddingValues(
+                start = 4.dp,
+                top = 4.dp,
+                end = 4.dp,
+                bottom = if (!ehTv) 104.dp else 20.dp
+              ),
               horizontalArrangement = Arrangement.spacedBy(if (compacto) 10.dp else 14.dp),
               verticalArrangement = Arrangement.spacedBy(if (compacto) 12.dp else 16.dp),
               modifier = Modifier.fillMaxSize()

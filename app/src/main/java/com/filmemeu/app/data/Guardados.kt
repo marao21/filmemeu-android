@@ -430,7 +430,9 @@ object Guardados {
         episodio = episodio,
         url = o.optString("url"),
         referer = o.optString("referer").takeIf { it.isNotEmpty() },
-        nome = o.optString("nome").takeIf { it.isNotEmpty() }
+        nome = o.optString("nome").takeIf { it.isNotEmpty() },
+        ehHls = o.optBoolean("ehHls", true),
+        idioma = o.optString("idioma").ifBlank { "pt-br" }
       )
     } catch (_: Exception) {
       null
@@ -442,6 +444,8 @@ object Guardados {
       .put("url", fonte.url)
       .put("referer", fonte.referer ?: "")
       .put("nome", fonte.nome ?: "")
+      .put("ehHls", fonte.ehHls)
+      .put("idioma", fonte.idioma)
     prefs(ctx).edit().putString("fonte:" + fonte.chave, o.toString()).apply()
   }
 

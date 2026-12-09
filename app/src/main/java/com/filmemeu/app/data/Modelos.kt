@@ -39,7 +39,8 @@ data class Item(
   val fundo: String?,
   val sinopse: String,
   val categoria: String? = null,
-  val logo: String? = null
+  val logo: String? = null,
+  val duracaoTexto: String? = null
 )
 
 data class Genero(val id: Int, val nome: String)
@@ -74,6 +75,7 @@ data class ClassificacaoIndicativa(
 /** De qual endpoint uma fileira puxa mais paginas ao rolar para o lado. */
 enum class OrigemFileira {
   LANCAMENTOS,
+  TOP_10,
   CONSAGRADOS,
   GENERO,
   DORAMAS,
@@ -91,7 +93,8 @@ data class Fileira(
   val generoId: Int? = null,
   val origem: OrigemFileira = OrigemFileira.GENERO,
   val paginaAtual: Int = 1,
-  val temMais: Boolean = true
+  val temMais: Boolean = true,
+  val ehTop10: Boolean = false
 )
 
 data class Perfil(
@@ -120,13 +123,31 @@ data class Fonte(
   val url: String,
   val referer: String? = null,
   val nome: String? = null,
-  val ehHls: Boolean = true
+  val ehHls: Boolean = true,
+  val idioma: String = "pt-br",
+  val idiomasEmbutidos: List<String> = emptyList()
 ) {
   val chave: String get() = chaveDe(tipo, id, temporada, episodio)
+
+  val rotuloIdioma: String
+    get() = rotuloDeIdioma(idioma)
 
   companion object {
     fun chaveDe(tipo: Tipo, id: Int, temporada: Int, episodio: Int): String =
       if (tipo.ehSerie) "${tipo.chave}:$id:$temporada:$episodio" else "${tipo.chave}:$id"
+
+    fun rotuloDeIdioma(codigo: String?): String {
+      val norm = codigo?.trim()?.lowercase().orEmpty()
+      return when {
+        norm.isEmpty() || norm.startsWith("pt") || norm.contains("dub") -> "Português"
+        norm.startsWith("en") -> "Inglês [original]"
+        norm.startsWith("es") -> "Espanhol"
+        norm.startsWith("ko") -> "Coreano [original]"
+        norm.startsWith("ja") -> "Japonês [original]"
+        norm.contains("orig") || norm.contains("leg") -> "Áudio original"
+        else -> codigo?.trim()?.ifBlank { "Português" } ?: "Português"
+      }
+    }
   }
 }
 

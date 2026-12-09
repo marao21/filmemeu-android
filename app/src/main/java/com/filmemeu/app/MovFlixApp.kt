@@ -25,15 +25,15 @@ class MovFlixApp : Application(), ImageLoaderFactory {
 
   override fun onCreate() {
     super.onCreate()
-    Tmdb.iniciarCache(this)
+    runCatching { Tmdb.iniciarCache(this) }
   }
 
   override fun newImageLoader(): ImageLoader {
     val am = getSystemService(android.app.ActivityManager::class.java)
     val poucaRam = am?.isLowRamDevice == true
     val dispatcher = Dispatcher().apply {
-      maxRequests = if (poucaRam) 8 else 12
-      maxRequestsPerHost = if (poucaRam) 4 else 6
+      maxRequests = if (poucaRam) 12 else 16
+      maxRequestsPerHost = if (poucaRam) 6 else 8
     }
     val imgHttp = OkHttpClient.Builder()
       .dispatcher(dispatcher)

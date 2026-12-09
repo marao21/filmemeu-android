@@ -3,15 +3,18 @@ package com.filmemeu.app.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.relocation.BringIntoViewResponder
+import androidx.compose.foundation.relocation.bringIntoViewResponder
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -48,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +69,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -95,6 +101,7 @@ import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Precision
+import com.filmemeu.app.data.ClassificacaoIndicativa
 import com.filmemeu.app.data.Conta
 import com.filmemeu.app.data.Fileira
 import com.filmemeu.app.data.Genero
@@ -105,28 +112,39 @@ import com.filmemeu.app.data.OrigemFileira
 import com.filmemeu.app.data.Progresso
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
-/** Quantas fileiras de genero a casa monta, equilibrando variedade e fluidez na TV Box. */
-private const val QUANTAS_FILEIRAS = 5
-
-/** Cores especiais para categorias em destaque. */
-private val COR_CATEGORIA_LANCAMENTOS = Pair(Color(0xFF0EA5E9), Color(0xFF0369A1))
-private val COR_CATEGORIA_DORAMAS = Pair(Color(0xFFBE185D), Color(0xFF831843))
-private val COR_CATEGORIA_RELIGIOSOS = Pair(Color(0xFFD97706), Color(0xFF92400E))
+/** Tamanho do lote de requisicoes paralelas ao carregar todas as categorias em segundo plano. */
+private const val LOTE_CARREGAMENTO_GENEROS = 3
 
 /** Subgeneros principais exibidos dentro da secao dedicada de Doramas. */
 private val GENEROS_DORAMAS = listOf(
   Genero(18, "Drama"),
   Genero(35, "Comédia"),
+  Genero(10749, "Romance"),
   Genero(10759, "Ação e Aventura"),
   Genero(9648, "Mistério"),
   Genero(10765, "Ficção e Fantasia"),
-  Genero(80, "Crime")
+  Genero(80, "Crime"),
+  Genero(10751, "Família"),
+  Genero(10766, "Novela")
+)
+
+/** Fileiras extras de series exibidas na aba Inicio para ampliar o catalogo estilo Netflix. */
+private val GENEROS_SERIES_INICIO = listOf(
+  Genero(18, "Séries de Drama"),
+  Genero(35, "Séries de Comédia"),
+  Genero(10759, "Séries de Ação e Aventura"),
+  Genero(9648, "Séries de Mistério"),
+  Genero(10765, "Séries de Ficção e Fantasia"),
+  Genero(80, "Séries Policiais")
 )
 
 /** Snapshot em memoria por aba para troca instantanea (0 ms) e retorno rapido do detalhe. */
@@ -174,7 +192,7 @@ private fun precarregarImagens(
       )
     }
   }
-  itens.asSequence().mapNotNull { it.fundo }.take(limiteFundo).forEach { url ->
+  itens.asSequence().mapNotNull { it.fundo ?: it.cartaz }.take(limiteFundo).forEach { url ->
     loader.enqueue(
       ImageRequest.Builder(ctx)
         .data(url)
@@ -184,18 +202,6 @@ private fun precarregarImagens(
     )
   }
 }
-
-/** Paleta de gradientes dos cartoes de categoria (igual ao web). */
-private val CORES_CATEGORIAS = listOf(
-  Pair(Color(0xFF7A2D3E), Color(0xFF4F1C2A)), // Acao (vinho)
-  Pair(Color(0xFF244D85), Color(0xFF173259)), // Aventura (azul real)
-  Pair(Color(0xFF156E5B), Color(0xFF0E493D)), // Animacao (esmeralda)
-  Pair(Color(0xFF6B28C4), Color(0xFF471A87)), // Comedia (roxo)
-  Pair(Color(0xFF8C5A23), Color(0xFF5D3A14)), // Crime (ambar)
-  Pair(Color(0xFF822943), Color(0xFF54182B)), // Documentario (bordo)
-  Pair(Color(0xFF1C5785), Color(0xFF113757)), // Drama (azul oceano)
-  Pair(Color(0xFF2E6B47), Color(0xFF1B452D))  // Familia / outros (verde)
-)
 
 /** Blocos verticais da tela principal (continuar assistindo, fileiras de cards e faixa de Categorias). */
 private sealed interface BlocoCatalogo {
@@ -213,6 +219,31 @@ private sealed interface BlocoCatalogo {
 
 private enum class OrigemRetornoFoco { HERO, FILEIRA, MINHA, GRADE }
 
+private fun intercalarFilmesESeries(filmes: List<Item>, series: List<Item>): List<Item> {
+  if (series.isEmpty()) return filmes
+  if (filmes.isEmpty()) return series
+  val saida = ArrayList<Item>(filmes.size + series.size)
+  val vistos = HashSet<String>(filmes.size + series.size)
+  val maxLen = maxOf(filmes.size, series.size)
+  for (i in 0 until maxLen) {
+    filmes.getOrNull(i)?.let { item ->
+      if (vistos.add("${item.tipo.chave}:${item.id}")) saida.add(item)
+    }
+    series.getOrNull(i)?.let { item ->
+      if (vistos.add("${item.tipo.chave}:${item.id}")) saida.add(item)
+    }
+  }
+  return saida
+}
+
+private fun generoSerieEquivalente(filmeGeneroId: Int): Int? = when (filmeGeneroId) {
+  28, 12 -> 10759
+  14, 878 -> 10765
+  10752 -> 10768
+  16, 35, 80, 99, 18, 10751, 9648, 37 -> filmeGeneroId
+  else -> null
+}
+
 /**
  * A casa do MovFlix — alinhada visualmente a versao web / Smart TV:
  * - Banner de destaque sorteado a cada entrada (sem bolinhas de slide)
@@ -222,20 +253,22 @@ private enum class OrigemRetornoFoco { HERO, FILEIRA, MINHA, GRADE }
  * - Descer do cabecalho cai direto no primeiro card; subir da primeira fileira
  *   passa pelo botao Assistir do slide antes de voltar ao cabecalho
  */
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun TelaCatalogo(
   aba: Int,
   buscaAberta: Boolean,
   visivel: Boolean = true,
   sessaoCatalogo: Int = 0,
+  aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
   aoMudarCarregamento: (Boolean) -> Unit = {},
   aoTrocarAba: (Int) -> Unit,
   aoAbrirBusca: () -> Unit,
   aoAbrirTitulo: (Item) -> Unit,
   aoAssistirDireto: (Item) -> Unit = aoAbrirTitulo,
   aoTrocarPerfil: () -> Unit,
-  aoSair: () -> Unit
+  aoSair: () -> Unit,
+  aoAbrirAtualizacao: (() -> Unit)? = null
 ) {
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -245,6 +278,7 @@ fun TelaCatalogo(
 
   var busca by remember { mutableStateOf("") }
   var generoEscolhido by remember { mutableStateOf<Genero?>(null) }
+  var tipoCategoriaEscolhida by remember { mutableStateOf<Tipo?>(null) }
   var verTodosTitulo by remember { mutableStateOf<String?>(null) }
   var verTodosLista by remember { mutableStateOf<List<Item>>(emptyList()) }
 
@@ -261,7 +295,8 @@ fun TelaCatalogo(
   var salvos by remember { mutableStateOf<List<Item>>(emptyList()) }
 
   LaunchedEffect(carregando, fileiras.isEmpty(), aba, recado) {
-    val carregandoInicial = carregando || (fileiras.isEmpty() && aba != ABA_MINHA && recado == null)
+    val carregandoInicial = carregando ||
+      (fileiras.isEmpty() && aba != ABA_MINHA && aba != ABA_SHORTS && aba != ABA_TV && recado == null)
     aoMudarCarregamento(carregandoInicial)
   }
   var porqueViuTitulo by remember { mutableStateOf<String?>(null) }
@@ -302,6 +337,7 @@ fun TelaCatalogo(
 
   var focarPrimeiraFileira by remember { mutableStateOf<(() -> Unit)?>(null) }
   var focarPrimeiraLinhaMinha by remember { mutableStateOf<(() -> Unit)?>(null) }
+  var focarPrimeiroItemTv by remember { mutableStateOf<(() -> Unit)?>(null) }
   var focarBlocoPorChave by remember { mutableStateOf<((String) -> Unit)?>(null) }
   var focarLinhaMinhaPorIndice by remember { mutableStateOf<((Int) -> Unit)?>(null) }
   var focarBuscaEntrada by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -318,23 +354,50 @@ fun TelaCatalogo(
     2, ABA_DORAMAS -> Tipo.SERIE
     else -> Tipo.FILME
   }
+  val ehTv = rememberEhTv()
   val inicio = aba == 0
   val naDorama = aba == ABA_DORAMAS
+  val naTv = aba == ABA_TV
   val naMinha = aba == ABA_MINHA
-  val naGrade = !buscaAberta && (generoEscolhido != null || verTodosTitulo != null)
+  val naShorts = !ehTv && aba == ABA_SHORTS
+  val naGrade = !buscaAberta && !naShorts && !naTv && (generoEscolhido != null || verTodosTitulo != null)
   val chaveAba = "${aba}_${infantil}"
-
-  val ehTv = rememberEhTv()
   val inputMode = LocalInputModeManager.current
   var jaFocouEntrada by remember(sessaoCatalogo) { mutableStateOf(false) }
   var destaqueExpandido by remember(sessaoCatalogo) { mutableStateOf(!ehTv) }
+  var cabecalhoTemFoco by remember { mutableStateOf(false) }
+  var subindoParaCabecalho by remember { mutableStateOf(false) }
+  var resetarCicloInicio by remember { mutableIntStateOf(0) }
+
+  LaunchedEffect(buscaAberta, naGrade, naMinha, destaques.size, visivel) {
+    aoRegistrarRecuperarFoco {
+      if (!visivel) return@aoRegistrarRecuperarFoco
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      when {
+        buscaAberta -> focarBuscaEntrada?.invoke()
+        naGrade && ultimoIndiceGrade >= 0 -> runCatching { focoItemGradeSelecionado.requestFocus() }
+        naGrade -> runCatching { focoPrimeiroCardGrade.requestFocus() }
+        naMinha && (continuar.isNotEmpty() || porqueViuItens.isNotEmpty() || salvos.isNotEmpty()) ->
+          focarPrimeiraLinhaMinha?.invoke()
+        ultimoOrigemFoco == OrigemRetornoFoco.HERO && destaques.isNotEmpty() -> {
+          destaqueExpandido = true
+          focarBlocoPorChave?.invoke("__hero__") ?: runCatching { focoAssistirDestaque.requestFocus() }
+        }
+        ultimoOrigemFoco == OrigemRetornoFoco.FILEIRA && ultimoBlocoKey != null -> {
+          focarBlocoPorChave?.invoke(ultimoBlocoKey!!)
+        }
+        else -> focarCabecalho?.invoke()
+      }
+    }
+  }
 
   // Na TV Box, foca a aba Inicio do cabecalho e mantem o Hero limpo ate descer pelo D-pad.
   LaunchedEffect(buscaAberta, naMinha, naGrade, visivel, ehTv) {
-    if (ehTv && inputMode.inputMode != InputMode.Touch && visivel && !jaFocouEntrada && ultimoOrigemFoco == null && !buscaAberta && !naMinha && !naGrade) {
+    if (ehTv && visivel && !jaFocouEntrada && ultimoOrigemFoco == null && !buscaAberta && !naMinha && !naGrade) {
       jaFocouEntrada = true
       destaqueExpandido = false
       estadoFileiras.scrollToItem(0)
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
       repeat(10) {
         val focar = focarCabecalho
         if (focar != null) {
@@ -348,6 +411,7 @@ fun TelaCatalogo(
 
   LaunchedEffect(aba) {
     generoEscolhido = null
+    tipoCategoriaEscolhida = null
     verTodosTitulo = null
     verTodosLista = emptyList()
     ultimoOrigemFoco = null
@@ -365,6 +429,7 @@ fun TelaCatalogo(
     val blocoVolta = ultimoBlocoKey
     val linhaMinhaVolta = ultimaLinhaMinhaIdx
     generoEscolhido = null
+    tipoCategoriaEscolhida = null
     verTodosTitulo = null
     verTodosLista = emptyList()
     ultimoIndiceGrade = -1
@@ -372,10 +437,12 @@ fun TelaCatalogo(
     origemAntesDaGrade = null
     restaurandoRetorno = true
     escopo.launch {
+      if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
       delay(30)
       when {
         origemVolta == OrigemRetornoFoco.MINHA -> focarLinhaMinhaPorIndice?.invoke(linhaMinhaVolta)
         blocoVolta != null -> focarBlocoPorChave?.invoke(blocoVolta)
+        ehTv -> focarCabecalho?.invoke()
       }
       delay(140)
       restaurandoRetorno = false
@@ -384,6 +451,14 @@ fun TelaCatalogo(
 
   BackHandler(enabled = visivel && !buscaAberta && naGrade) {
     fecharGrade()
+  }
+
+  BackHandler(enabled = visivel && !buscaAberta && naShorts) {
+    aoTrocarAba(0)
+  }
+
+  BackHandler(enabled = visivel && !buscaAberta && naTv && !ehTv) {
+    aoTrocarAba(0)
   }
 
   // Ao entrar numa categoria ou "Ver todos", leva o foco inicial para o 1o card da grade.
@@ -418,6 +493,7 @@ fun TelaCatalogo(
     versaoRetorno++
 
     delay(28)
+    if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
     when {
       buscaAberta -> Unit // TelaBusca cuida da restauracao no ultimoIndiceFocado
       naGrade && ultimoOrigemFoco == OrigemRetornoFoco.GRADE && ultimoIndiceGrade >= 0 -> {
@@ -436,12 +512,14 @@ fun TelaCatalogo(
         when (ultimoOrigemFoco) {
           OrigemRetornoFoco.HERO -> {
             destaqueExpandido = true
-            estadoFileiras.scrollToItem(0)
-            var focou = false
-            repeat(8) {
-              if (!focou) {
-                focou = runCatching { focoAssistirDestaque.requestFocus(); true }.getOrDefault(false)
-                if (!focou) delay(28)
+            focarBlocoPorChave?.invoke("__hero__") ?: run {
+              estadoFileiras.scrollToItem(0)
+              var focou = false
+              repeat(8) {
+                if (!focou) {
+                  focou = runCatching { focoAssistirDestaque.requestFocus(); true }.getOrDefault(false)
+                  if (!focou) delay(28)
+                }
               }
             }
           }
@@ -450,11 +528,16 @@ fun TelaCatalogo(
             val chave = ultimoBlocoKey
             if (chave != null) {
               focarBlocoPorChave?.invoke(chave)
+            } else {
+              focarCabecalho?.invoke()
             }
           }
-          else -> Unit
+          else -> {
+            if (ehTv) focarCabecalho?.invoke()
+          }
         }
       }
+      else -> if (ehTv) focarCabecalho?.invoke()
     }
     delay(150)
     restaurandoRetorno = false
@@ -464,6 +547,7 @@ fun TelaCatalogo(
   LaunchedEffect(buscaAberta) {
     if (buscaEstavaAberta && !buscaAberta && visivel) {
       delay(30)
+      if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
       when {
         naGrade && ultimoIndiceGrade >= 0 -> runCatching { focoItemGradeSelecionado.requestFocus() }
         naGrade -> runCatching { focoPrimeiroCardGrade.requestFocus() }
@@ -483,21 +567,56 @@ fun TelaCatalogo(
 
   fun subirParaCabecalho() {
     destaqueExpandido = !ehTv
+    resetarCicloInicio++
+    subindoParaCabecalho = true
+    if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+    // Foca a aba ativa imediatamente e impede aoFocarCabecalho de cancelar esta rolagem.
+    focarCabecalho?.invoke()
     escopo.launch {
-      when {
-        naGrade -> estadoGrade.animateScrollToItem(0)
-        naMinha -> estadoMinha.animateScrollToItem(0)
-        !buscaAberta -> estadoFileiras.animateScrollToItem(0)
+      try {
+        when {
+          naGrade -> estadoGrade.scrollToItem(0)
+          naMinha -> estadoMinha.scrollToItem(0, 0)
+          !buscaAberta -> estadoFileiras.scrollToItem(0, 0)
+        }
+        if (ehTv) {
+          repeat(10) {
+            if (cabecalhoTemFoco) return@repeat
+            runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+            focarCabecalho?.invoke()
+            delay(16)
+          }
+        }
+      } finally {
+        subindoParaCabecalho = false
       }
-      focarCabecalho?.invoke()
     }
+  }
+
+  val roladoNoCatalogo = if (naMinha) {
+    estadoMinha.firstVisibleItemIndex > 0 || estadoMinha.firstVisibleItemScrollOffset > 0
+  } else {
+    estadoFileiras.firstVisibleItemIndex > 0 || estadoFileiras.firstVisibleItemScrollOffset > 0
+  }
+  val precisaVoltarCabecalho = visivel && !buscaAberta && !naGrade && !naShorts && (
+    roladoNoCatalogo || (ehTv && (!cabecalhoTemFoco || destaqueExpandido))
+    )
+
+  BackHandler(enabled = precisaVoltarCabecalho) {
+    subirParaCabecalho()
   }
 
   fun entrarNoDestaque(viaDpad: Boolean = true) {
     destaqueExpandido = true
     escopo.launch {
-      estadoFileiras.animateScrollToItem(0)
-      if (!viaDpad || inputMode.inputMode == InputMode.Touch) return@launch
+      if (estadoFileiras.firstVisibleItemIndex > 3 || estadoFileiras.firstVisibleItemIndex == 0) {
+        estadoFileiras.scrollToItem(0, 0)
+      } else {
+        estadoFileiras.animateScrollToItem(0, 0)
+      }
+      if (!viaDpad) return@launch
+      if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      else if (inputMode.inputMode == InputMode.Touch) return@launch
       var focou = false
       repeat(14) {
         if (!focou) {
@@ -508,6 +627,14 @@ fun TelaCatalogo(
       if (!focou && ehTv) {
         destaqueExpandido = false
         focarCabecalho?.invoke()
+      } else if (ehTv) {
+        if (estadoFileiras.firstVisibleItemIndex == 0 && estadoFileiras.firstVisibleItemScrollOffset != 0) {
+          estadoFileiras.scrollToItem(0, 0)
+        }
+        delay(60)
+        if (estadoFileiras.firstVisibleItemIndex == 0 && estadoFileiras.firstVisibleItemScrollOffset != 0) {
+          estadoFileiras.scrollToItem(0, 0)
+        }
       }
     }
   }
@@ -544,7 +671,7 @@ fun TelaCatalogo(
   /* ----- carregamento das fileiras (com cache por aba e busca paralela) ----- */
 
   LaunchedEffect(aba, infantil, sessaoCatalogo) {
-    if (naMinha) return@LaunchedEffect
+    if (naMinha || naShorts || naTv) return@LaunchedEffect
 
     val emCache = CacheCatalogo.ler(chaveAba, sessaoCatalogo)
     if (emCache != null && emCache.fileiras.isNotEmpty()) {
@@ -554,7 +681,9 @@ fun TelaCatalogo(
       generos = emCache.generos
       fileiras = emCache.fileiras
       destaques = emCache.destaques
-      precarregarImagens(ctx, emCache.fileiras.first().itens, limiteCartaz = 8, limiteFundo = 2)
+      emCache.fileiras.take(2).forEach { f ->
+        precarregarImagens(ctx, f.itens, limiteCartaz = 6, limiteFundo = 2)
+      }
       return@LaunchedEffect
     }
 
@@ -564,21 +693,29 @@ fun TelaCatalogo(
     fileiras = emptyList()
     destaques = emptyList()
 
+    suspend fun <T> seguro(padrao: T, bloco: suspend () -> T): T = try {
+      bloco()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      padrao
+    }
+
     // Na entrada inicial usa a pagina 1 (ja aquecida no cache pelo preaquecer); nas proximas entradas varia 1..2.
     suspend fun paginaVariada(carregar: suspend (Int) -> List<Item>): Pair<List<Item>, Int> {
       val pag = if (sessaoCatalogo == 0) 1 else (1..2).random()
-      val itens = carregar(pag)
+      val itens = seguro(emptyList()) { carregar(pag) }
       if (itens.size >= 6) return itens.shuffled() to pag
-      val p1 = if (pag == 1) itens else carregar(1)
+      val p1 = if (pag == 1) itens else seguro(emptyList()) { carregar(1) }
       return p1.shuffled() to 1
     }
 
     try {
       if (naDorama) {
         val generosDoramaVariados = GENEROS_DORAMAS.shuffled()
-        generos = generosDoramaVariados
+        generos = emptyList()
         coroutineScope {
-          val vemRecentes = async { Tmdb.doramas(1, infantil, recentes = true) }
+          val vemRecentes = async { seguro(emptyList()) { Tmdb.doramas(1, infantil, recentes = true) } }
           val vemAlta = async { paginaVariada { p -> Tmdb.doramas(p, infantil) } }
           val vemConsagrados = async { paginaVariada { p -> Tmdb.doramas(p, infantil, consagrados = true) } }
           val vemSubgeneros = generosDoramaVariados.map { g ->
@@ -639,30 +776,34 @@ fun TelaCatalogo(
             }
           }
 
+          val generosDoramaComItens = ArrayList<Genero>()
           vemSubgeneros.forEachIndexed { i, vem ->
             val (itens, pagGen) = vem.await()
             if (itens.isNotEmpty()) {
+              val g = generosDoramaVariados[i]
+              generosDoramaComItens.add(g)
               montadas.add(
                 Fileira(
-                  nome = generosDoramaVariados[i].nome,
+                  nome = g.nome,
                   itens = itens,
                   tipo = Tipo.SERIE,
-                  generoId = generosDoramaVariados[i].id,
+                  generoId = g.id,
                   origem = OrigemFileira.DORAMAS_GENERO,
                   paginaAtual = pagGen
                 )
               )
             }
           }
+          generos = generosDoramaComItens
           fileiras = montadas.toList()
         }
       } else {
         coroutineScope {
           // Fase 1 (topo imediato): generos + lancamentos (+ series no Inicio) para liberar a tela sem gargalo na TV Box.
-          val vemGeneros = async { Tmdb.generos(tipoDaAba) }
-          val vemNovidades = async { Tmdb.lancamentos(tipoDaAba, 1, infantil) }
+          val vemGeneros = async { seguro(emptyList()) { Tmdb.generos(tipoDaAba) } }
+          val vemNovidades = async { seguro(emptyList()) { Tmdb.lancamentos(tipoDaAba, 1, infantil) } }
           val vemSeries = async {
-            if (inicio) Tmdb.lancamentos(Tipo.SERIE, 1, infantil) else emptyList()
+            if (inicio) seguro(emptyList()) { Tmdb.lancamentos(Tipo.SERIE, 1, infantil) } else emptyList()
           }
 
           val montadas = ArrayList<Fileira>()
@@ -709,7 +850,34 @@ fun TelaCatalogo(
           generos = listaGeneros
           delay(120)
 
-          // Fase 2 (em segundo plano apos o topo desenhar): especiais + 5 generos embaralhados.
+          // Fase 2A (publicacao rapida apos o topo): Top 10 Brasil, Porque voce viu, especiais + 5 primeiros generos.
+          val planosTodos = listaGeneros.shuffled()
+          val planosIniciais = planosTodos.take(LOTE_CARREGAMENTO_GENEROS)
+          val planosRestantes = planosTodos.drop(LOTE_CARREGAMENTO_GENEROS)
+          val continuarAtual = continuar.ifEmpty { Guardados.continuar(ctx) }
+          val salvosAtual = salvos.ifEmpty { Guardados.minha(ctx) }
+          val historicoBase = if (inicio) {
+            continuarAtual.firstOrNull()?.let { Triple(it.tipo, it.id, it.titulo) }
+              ?: salvosAtual.firstOrNull()?.let { Triple(it.tipo, it.id, it.titulo) }
+          } else {
+            null
+          }
+
+          val vemTop10Filmes = async {
+            if (inicio || aba == 1) runCatching { Tmdb.emAlta(Tipo.FILME, 1, infantil).take(10) }.getOrDefault(emptyList())
+            else emptyList()
+          }
+          val vemTop10Series = async {
+            if (inicio || aba == 2) runCatching { Tmdb.emAlta(Tipo.SERIE, 1, infantil).take(10) }.getOrDefault(emptyList())
+            else emptyList()
+          }
+          val vemPorqueViu = async {
+            if (historicoBase != null) {
+              runCatching { Tmdb.parecidos(historicoBase.first, historicoBase.second, infantil) }.getOrDefault(emptyList())
+            } else {
+              emptyList()
+            }
+          }
           val vemDoramas = async {
             if (inicio || aba == 2) paginaVariada { p -> Tmdb.doramas(p, infantil) } else emptyList<Item>() to 1
           }
@@ -717,15 +885,71 @@ fun TelaCatalogo(
             if (inicio || aba == 1) paginaVariada { p -> Tmdb.religiosos(p, infantil) } else emptyList<Item>() to 1
           }
           val vemConsagrados = async { paginaVariada { p -> Tmdb.consagrados(tipoDaAba, p, infantil) } }
-          val planos = listaGeneros.shuffled().take(QUANTAS_FILEIRAS)
-          val vemListas = planos.map { g ->
+          val vemSeriesConsagradas = async {
+            if (inicio) paginaVariada { p -> Tmdb.consagrados(Tipo.SERIE, p, infantil) } else emptyList<Item>() to 1
+          }
+          val vemListasIniciais = planosIniciais.map { g ->
             async { paginaVariada { p -> Tmdb.porGenero(tipoDaAba, g.id, p, infantil) } }
+          }
+
+          fun adicionarUnica(f: Fileira) {
+            val chave = "${f.tipo.chave}:${f.nome}"
+            if (montadas.none { "${it.tipo.chave}:${it.nome}" == chave }) {
+              montadas.add(f)
+            }
+          }
+
+          if (inicio || aba == 1) {
+            val topFilmes = vemTop10Filmes.await()
+            if (topFilmes.isNotEmpty()) {
+              adicionarUnica(
+                Fileira(
+                  nome = if (infantil) "Top 10 em filmes infantis hoje" else "Brasil: top 10 em filmes hoje",
+                  itens = topFilmes,
+                  tipo = Tipo.FILME,
+                  origem = OrigemFileira.TOP_10,
+                  temMais = false,
+                  ehTop10 = true
+                )
+              )
+            }
+          }
+
+          if (inicio || aba == 2) {
+            val topSeries = vemTop10Series.await()
+            if (topSeries.isNotEmpty()) {
+              adicionarUnica(
+                Fileira(
+                  nome = if (infantil) "Top 10 em séries infantis hoje" else "Brasil: top 10 em séries hoje",
+                  itens = topSeries,
+                  tipo = Tipo.SERIE,
+                  origem = OrigemFileira.TOP_10,
+                  temMais = false,
+                  ehTop10 = true
+                )
+              )
+            }
+          }
+
+          if (historicoBase != null) {
+            val parecidos = vemPorqueViu.await()
+            if (parecidos.isNotEmpty()) {
+              adicionarUnica(
+                Fileira(
+                  nome = "Porque você viu ${historicoBase.third}",
+                  itens = parecidos,
+                  tipo = historicoBase.first,
+                  origem = OrigemFileira.CONSAGRADOS,
+                  temMais = false
+                )
+              )
+            }
           }
 
           if (inicio || aba == 2) {
             val (listaDoramas, pagDoramas) = vemDoramas.await()
             if (listaDoramas.isNotEmpty()) {
-              montadas.add(
+              adicionarUnica(
                 Fileira(
                   nome = "Doramas",
                   itens = listaDoramas,
@@ -741,7 +965,7 @@ fun TelaCatalogo(
           if (inicio || aba == 1) {
             val (listaReligiosos, pagReligiosos) = vemReligiosos.await()
             if (listaReligiosos.isNotEmpty()) {
-              montadas.add(
+              adicionarUnica(
                 Fileira(
                   nome = "Filmes Religiosos",
                   itens = listaReligiosos,
@@ -756,9 +980,9 @@ fun TelaCatalogo(
 
           val (consagrados, pagConsagrados) = vemConsagrados.await()
           if (consagrados.isNotEmpty()) {
-            montadas.add(
+            adicionarUnica(
               Fileira(
-                nome = "Consagrados",
+                nome = if (inicio) "Consagrados do cinema" else "Consagrados",
                 itens = consagrados,
                 tipo = tipoDaAba,
                 origem = OrigemFileira.CONSAGRADOS,
@@ -770,31 +994,142 @@ fun TelaCatalogo(
             }
           }
 
-          vemListas.forEachIndexed { i, vem ->
-            val (itens, pagGen) = vem.await()
-            if (itens.isNotEmpty()) {
-              montadas.add(
+          if (inicio) {
+            val (seriesConsagradas, pagSeriesCons) = vemSeriesConsagradas.await()
+            if (seriesConsagradas.isNotEmpty()) {
+              adicionarUnica(
                 Fileira(
-                  nome = planos[i].nome,
-                  itens = itens,
-                  tipo = tipoDaAba,
-                  generoId = planos[i].id,
-                  origem = OrigemFileira.GENERO,
-                  paginaAtual = pagGen
+                  nome = "Séries aclamadas",
+                  itens = seriesConsagradas,
+                  tipo = Tipo.SERIE,
+                  origem = OrigemFileira.CONSAGRADOS,
+                  paginaAtual = pagSeriesCons
                 )
               )
             }
           }
-          // Publica o restante das fileiras de uma unica vez para evitar engasgos na UI.
+
+          val idsGenerosVazios = HashSet<Int>()
+
+          vemListasIniciais.forEachIndexed { i, vem ->
+            val (itens, pagGen) = vem.await()
+            val g = planosIniciais[i]
+            if (itens.isNotEmpty()) {
+              adicionarUnica(
+                Fileira(
+                  nome = g.nome,
+                  itens = itens,
+                  tipo = tipoDaAba,
+                  generoId = g.id,
+                  origem = OrigemFileira.GENERO,
+                  paginaAtual = pagGen
+                )
+              )
+            } else {
+              val serieEquiv = if (inicio) generoSerieEquivalente(g.id) else null
+              val temSeriesEquiv = serieEquiv != null && runCatching {
+                Tmdb.porGenero(Tipo.SERIE, serieEquiv, 1, infantil).isNotEmpty()
+              }.getOrDefault(false)
+              if (!temSeriesEquiv) idsGenerosVazios.add(g.id)
+            }
+          }
+
+          if (idsGenerosVazios.isNotEmpty()) {
+            generos = listaGeneros.filterNot { it.id in idsGenerosVazios }
+          }
           fileiras = montadas.toList()
+          carregando = false
+
+          // Fase 2B: carrega TODOS os demais generos do TMDB + series/animes extras em lotes suaves sem travar a TV Box.
+          for (lote in planosRestantes.chunked(LOTE_CARREGAMENTO_GENEROS)) {
+            delay(50)
+            val resultadosLote = lote.map { g ->
+              g to async { paginaVariada { p -> Tmdb.porGenero(tipoDaAba, g.id, p, infantil) } }
+            }
+            resultadosLote.forEach { (g, deferred) ->
+              val (itens, pagGen) = deferred.await()
+              if (itens.isNotEmpty()) {
+                adicionarUnica(
+                  Fileira(
+                    nome = g.nome,
+                    itens = itens,
+                    tipo = tipoDaAba,
+                    generoId = g.id,
+                    origem = OrigemFileira.GENERO,
+                    paginaAtual = pagGen
+                  )
+                )
+              } else {
+                val serieEquiv = if (inicio) generoSerieEquivalente(g.id) else null
+                val temSeriesEquiv = serieEquiv != null && runCatching {
+                  Tmdb.porGenero(Tipo.SERIE, serieEquiv, 1, infantil).isNotEmpty()
+                }.getOrDefault(false)
+                if (!temSeriesEquiv) idsGenerosVazios.add(g.id)
+              }
+            }
+            if (idsGenerosVazios.isNotEmpty()) {
+              generos = listaGeneros.filterNot { it.id in idsGenerosVazios }
+            }
+            fileiras = montadas.toList()
+          }
+
+          if (inicio) {
+            for (loteSeries in GENEROS_SERIES_INICIO.shuffled().chunked(LOTE_CARREGAMENTO_GENEROS)) {
+              delay(50)
+              val vemLote = loteSeries.map { g ->
+                g to async { paginaVariada { p -> Tmdb.porGenero(Tipo.SERIE, g.id, p, infantil) } }
+              }
+              vemLote.forEach { (g, deferred) ->
+                val (itens, pagGen) = deferred.await()
+                if (itens.isNotEmpty()) {
+                  adicionarUnica(
+                    Fileira(
+                      nome = g.nome,
+                      itens = itens,
+                      tipo = Tipo.SERIE,
+                      generoId = g.id,
+                      origem = OrigemFileira.GENERO,
+                      paginaAtual = pagGen
+                    )
+                  )
+                }
+              }
+              fileiras = montadas.toList()
+            }
+
+            val (animes, pagAnimes) = runCatching {
+              paginaVariada { p -> Tmdb.porGenero(Tipo.ANIME, null, p, infantil) }
+            }.getOrDefault(emptyList<Item>() to 1)
+            if (animes.isNotEmpty()) {
+              adicionarUnica(
+                Fileira(
+                  nome = "Animes e Animações",
+                  itens = animes,
+                  tipo = Tipo.ANIME,
+                  generoId = null,
+                  origem = OrigemFileira.GENERO,
+                  paginaAtual = pagAnimes
+                )
+              )
+              fileiras = montadas.toList()
+            }
+          }
         }
       }
 
       if (fileiras.isNotEmpty()) {
+        recado = null
         CacheCatalogo.salvar(chaveAba, sessaoCatalogo, SnapshotAba(generos, fileiras, destaques))
+      } else if (destaques.isEmpty()) {
+        recado = "O catálogo está fora do ar por um instante. Tente de novo daqui a pouco."
       }
-    } catch (_: Exception) {
-      recado = "O catálogo está fora do ar por um instante. Tente de novo daqui a pouco."
+    } catch (e: Exception) {
+      if (e is CancellationException) throw e
+      if (fileiras.isEmpty() && destaques.isEmpty()) {
+        recado = "O catálogo está fora do ar por um instante. Tente de novo daqui a pouco."
+      } else {
+        recado = null
+      }
     }
     carregando = false
   }
@@ -822,6 +1157,7 @@ fun TelaCatalogo(
               Tmdb.lancamentosDoAno(atual.tipo, proxima, infantil)
             }
           }
+          OrigemFileira.TOP_10 -> emptyList()
           OrigemFileira.CONSAGRADOS -> Tmdb.consagrados(atual.tipo, proxima, infantil)
           OrigemFileira.GENERO -> Tmdb.porGenero(atual.tipo, atual.generoId, proxima, infantil)
           OrigemFileira.DORAMAS -> Tmdb.doramas(proxima, infantil)
@@ -875,17 +1211,41 @@ fun TelaCatalogo(
     gen.id == Tmdb.GENERO_DORAMAS -> Tmdb.doramas(pag, infantil)
     gen.id == Tmdb.GENERO_RELIGIOSOS -> Tmdb.religiosos(pag, infantil)
     naDorama && gen.id > 0 -> Tmdb.doramas(pag, infantil, generoId = gen.id)
+    tipoCategoriaEscolhida != null -> Tmdb.porGenero(tipoCategoriaEscolhida!!, gen.id, pag, infantil)
+    inicio && gen.id == Tmdb.GENERO_LANCAMENTOS -> coroutineScope {
+      val vemFilmes = async { runCatching { Tmdb.lancamentosDoAno(Tipo.FILME, pag, infantil) }.getOrDefault(emptyList()) }
+      val vemSeries = async { runCatching { Tmdb.lancamentosDoAno(Tipo.SERIE, pag, infantil) }.getOrDefault(emptyList()) }
+      intercalarFilmesESeries(vemFilmes.await(), vemSeries.await())
+    }
+    inicio && gen.id > 0 -> {
+      val serieGeneroId = generoSerieEquivalente(gen.id)
+      if (serieGeneroId != null) {
+        coroutineScope {
+          val vemFilmes = async { runCatching { Tmdb.porGenero(Tipo.FILME, gen.id, pag, infantil) }.getOrDefault(emptyList()) }
+          val vemSeries = async { runCatching { Tmdb.porGenero(Tipo.SERIE, serieGeneroId, pag, infantil) }.getOrDefault(emptyList()) }
+          intercalarFilmesESeries(vemFilmes.await(), vemSeries.await())
+        }
+      } else {
+        Tmdb.porGenero(Tipo.FILME, gen.id, pag, infantil)
+      }
+    }
     else -> Tmdb.porGenero(tipoDaAba, gen.id, pag, infantil)
   }
 
-  LaunchedEffect(generoEscolhido, aba) {
-    val gen = generoEscolhido ?: return@LaunchedEffect
+  LaunchedEffect(generoEscolhido, tipoCategoriaEscolhida, aba) {
+    val gen = generoEscolhido
+    if (gen == null) {
+      if (fileiras.isNotEmpty() || destaques.isNotEmpty()) recado = null
+      return@LaunchedEffect
+    }
     if (naMinha || buscaAberta) return@LaunchedEffect
+    recado = null
     carregando = true
     pagina = 1
     grade = try {
       carregarPaginaCategoria(gen, 1).also { precarregarImagens(ctx, it, limiteCartaz = 12, limiteFundo = 0) }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      if (e is CancellationException) throw e
       recado = "Não deu para carregar a lista."
       emptyList()
     }
@@ -920,93 +1280,145 @@ fun TelaCatalogo(
     val compacto = maxHeight < 460.dp || maxWidth < 740.dp
     val larguraCardGrade = if (retrato) 104 else if (compacto) 110 else 138
     val alturaHero = when {
-      retrato -> (maxHeight * 0.46f).coerceIn(290.dp, 420.dp)
-      compacto -> (maxHeight * 0.68f).coerceIn(246.dp, 480.dp)
-      else -> (maxHeight * 0.72f).coerceIn(246.dp, 480.dp)
+      retrato -> (maxHeight * 0.46f).coerceIn(280.dp, 410.dp)
+      compacto -> (maxHeight * 0.62f).coerceIn(230.dp, 420.dp)
+      else -> (maxHeight * 0.64f).coerceIn(246.dp, 440.dp)
     }
 
-    Column(Modifier.fillMaxSize().background(Cor.bg)) {
-      Box(
-        Modifier
-          .fillMaxWidth()
-          .focusProperties {
-            val cabecalhoHabilitado = visivel && !restaurandoRetorno
-            canFocus = cabecalhoHabilitado
-            enter = { if (cabecalhoHabilitado) FocusRequester.Default else FocusRequester.Cancel }
-          }
-      ) {
-        CabecalhoMovFlix(
-          abaSelecionada = aba,
-          buscaAberta = buscaAberta,
-          compacto = compacto,
-          retrato = retrato,
-          aoRegistrarFocarCabecalho = { focarCabecalho = it },
-          trocarAbaAoFocar = ehTv && !retrato,
-          aoFocarCabecalho = {
-            if (!restaurandoRetorno && visivel && inputMode.inputMode != InputMode.Touch) {
-              if (ehTv && !retrato) destaqueExpandido = false
-              escopo.launch {
-                when {
-                  naGrade -> estadoGrade.animateScrollToItem(0)
-                  naMinha -> estadoMinha.animateScrollToItem(0)
-                  !buscaAberta -> estadoFileiras.animateScrollToItem(0)
-                }
-              }
-            }
-          },
-          aoDescerDoCabecalho = {
-            // Do cabecalho nas abas principais, desce primeiro para revelar o Hero (Assistir / Mais informacoes).
+    var catalogoTemFoco by remember { mutableStateOf(false) }
+
+    Column(
+      Modifier
+        .fillMaxSize()
+        .background(Cor.bg)
+        .onFocusChanged { catalogoTemFoco = it.hasFocus }
+        .onPreviewKeyEvent { ev ->
+          if (visivel && ehTv && !restaurandoRetorno && !catalogoTemFoco && ev.type == KeyEventType.KeyDown &&
+            (ev.key == Key.DirectionUp ||
+              ev.key == Key.DirectionDown ||
+              ev.key == Key.DirectionLeft ||
+              ev.key == Key.DirectionRight ||
+              ev.key == Key.DirectionCenter ||
+              ev.key == Key.Enter ||
+              ev.key == Key.NumPadEnter ||
+              ev.key == Key.ButtonA)
+          ) {
+            runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
             when {
-              buscaAberta -> {
-                focarBuscaEntrada?.invoke()
-                true
-              }
-              naGrade -> {
-                val lista = if (verTodosTitulo != null) verTodosLista else grade
-                if (lista.isNotEmpty()) {
-                  escopo.launch {
-                    estadoGrade.scrollToItem(0)
-                    delay(24)
-                    runCatching { focoPrimeiroCardGrade.requestFocus() }
-                  }
-                  true
-                } else {
-                  false
-                }
-              }
-              naMinha -> {
-                if (continuar.isNotEmpty() || porqueViuItens.isNotEmpty() || salvos.isNotEmpty()) {
-                  focarPrimeiraLinhaMinha?.invoke()
-                  true
-                } else {
-                  false
-                }
-              }
-              destaques.isNotEmpty() -> {
-                entrarNoDestaque(viaDpad = true)
-                true
-              }
-              (inicio && continuar.isNotEmpty()) || fileiras.isNotEmpty() -> {
-                focarPrimeiraFileira?.invoke()
-                true
-              }
-              else -> false
+              buscaAberta -> focarBuscaEntrada?.invoke()
+              naGrade -> runCatching { focoPrimeiroCardGrade.requestFocus() }
+              else -> focarCabecalho?.invoke()
             }
-          },
-          aoAbrirBusca = aoAbrirBusca,
-          aoTrocarAba = { novaAba ->
-            busca = ""
-            generoEscolhido = null
-            verTodosTitulo = null
-            verTodosLista = emptyList()
-            aoTrocarAba(novaAba)
-          },
-          aoTrocarPerfil = aoTrocarPerfil,
-          aoSair = aoSair
-        )
+            true
+          } else {
+            false
+          }
+        }
+    ) {
+      if (!naShorts || buscaAberta) {
+        Box(
+          Modifier
+            .fillMaxWidth()
+            .onFocusChanged { cabecalhoTemFoco = it.hasFocus }
+            .focusProperties {
+              val cabecalhoHabilitado = visivel && !restaurandoRetorno
+              canFocus = cabecalhoHabilitado
+              enter = { if (cabecalhoHabilitado) FocusRequester.Default else FocusRequester.Cancel }
+            }
+        ) {
+          CabecalhoMovFlix(
+            abaSelecionada = aba,
+            buscaAberta = buscaAberta,
+            compacto = compacto,
+            retrato = retrato,
+            aoRegistrarFocarCabecalho = { focarCabecalho = it },
+            trocarAbaAoFocar = ehTv && !retrato,
+            aoFocarCabecalho = {
+              if (!subindoParaCabecalho && !restaurandoRetorno && visivel && inputMode.inputMode != InputMode.Touch) {
+                if (ehTv && !retrato) destaqueExpandido = false
+                escopo.launch {
+                  when {
+                    naGrade && estadoGrade.firstVisibleItemIndex > 0 -> estadoGrade.animateScrollToItem(0)
+                    naMinha && (estadoMinha.firstVisibleItemIndex > 0 || estadoMinha.firstVisibleItemScrollOffset > 0) -> {
+                      if (estadoMinha.firstVisibleItemIndex > 4) {
+                        estadoMinha.scrollToItem(0, 0)
+                      } else {
+                        estadoMinha.animateScrollToItem(0, 0)
+                      }
+                    }
+                    !buscaAberta && (estadoFileiras.firstVisibleItemIndex > 0 || estadoFileiras.firstVisibleItemScrollOffset > 0) -> {
+                      if (estadoFileiras.firstVisibleItemIndex > 4) {
+                        estadoFileiras.scrollToItem(0, 0)
+                      } else {
+                        estadoFileiras.animateScrollToItem(0, 0)
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            aoDescerDoCabecalho = {
+              // Do cabecalho nas abas principais, desce primeiro para revelar o Hero (Assistir / Mais informacoes).
+              when {
+                buscaAberta -> {
+                  focarBuscaEntrada?.invoke()
+                  true
+                }
+                naGrade -> {
+                  val lista = if (verTodosTitulo != null) verTodosLista else grade
+                  if (lista.isNotEmpty()) {
+                    escopo.launch {
+                      estadoGrade.scrollToItem(0)
+                      delay(24)
+                      runCatching { focoPrimeiroCardGrade.requestFocus() }
+                    }
+                    true
+                  } else {
+                    false
+                  }
+                }
+                naMinha -> {
+                  if (continuar.isNotEmpty() || porqueViuItens.isNotEmpty() || salvos.isNotEmpty()) {
+                    focarPrimeiraLinhaMinha?.invoke()
+                    true
+                  } else {
+                    false
+                  }
+                }
+                naTv -> {
+                  focarPrimeiroItemTv?.invoke()
+                  true
+                }
+                destaques.isNotEmpty() -> {
+                  entrarNoDestaque(viaDpad = true)
+                  true
+                }
+                (inicio && continuar.isNotEmpty()) || fileiras.isNotEmpty() -> {
+                  focarPrimeiraFileira?.invoke()
+                  true
+                }
+                else -> false
+              }
+            },
+            aoAbrirBusca = aoAbrirBusca,
+            aoTrocarAba = { novaAba ->
+              busca = ""
+              generoEscolhido = null
+              tipoCategoriaEscolhida = null
+              verTodosTitulo = null
+              verTodosLista = emptyList()
+              aoTrocarAba(novaAba)
+            },
+            aoTrocarPerfil = aoTrocarPerfil,
+            aoSair = aoSair,
+            aoAbrirAtualizacao = aoAbrirAtualizacao
+          )
+        }
       }
 
-      if (recado != null && !buscaAberta) {
+      val mostrarRecado = recado != null && !buscaAberta && !naMinha && !naShorts && !naTv &&
+        (if (naGrade) grade.isEmpty() && verTodosLista.isEmpty() else fileiras.isEmpty() && destaques.isEmpty())
+      if (mostrarRecado) {
         Text(
           recado!!,
           color = Cor.danger,
@@ -1018,7 +1430,7 @@ fun TelaCatalogo(
       Box(Modifier.weight(1f).fillMaxWidth()) {
         val baseAtiva = visivel && !buscaAberta && !naGrade
 
-        // Camada base (Fileiras / Minha MovFlix) permanece montada para preservar
+        // Camada base (Fileiras / Minha MovFlix / TV ao Vivo) permanece montada para preservar
         // rolagem vertical, card selecionado de cada carrossel e categoria ativa.
         Box(
           Modifier
@@ -1039,7 +1451,24 @@ fun TelaCatalogo(
               }
             }
         ) {
-          if (naMinha) {
+          if (naTv) {
+            TelaTvAoVivo(
+              infantil = infantil,
+              compacto = compacto,
+              retrato = retrato,
+              ativo = baseAtiva,
+              aoSubirParaCabecalho = { subirParaCabecalho() },
+              aoRegistrarFocarPrimeiroItem = { focarPrimeiroItemTv = it }
+            )
+          } else if (naShorts) {
+            TelaShorts(
+              visivel = baseAtiva,
+              sessaoCatalogo = sessaoCatalogo,
+              aoAbrirTitulo = aoAbrirTitulo,
+              aoAssistirDireto = aoAssistirDireto,
+              aoExplorarGrade = { aoTrocarAba(1) }
+            )
+          } else if (naMinha) {
             MinhaMovFlix(
               continuar = continuar,
               salvos = salvos,
@@ -1075,17 +1504,25 @@ fun TelaCatalogo(
             )
           } else {
             Fileiras(
+              chaveTab = chaveAba,
               fileiras = fileiras,
               continuar = if (inicio) continuar else emptyList(),
               mostrarContinuar = inicio,
               destaques = destaques,
               rotuloDestaque = if (naDorama) "DORAMA EM DESTAQUE" else "LANÇAMENTO",
               destaqueExpandido = destaqueExpandido || !ehTv || retrato || inputMode.inputMode == InputMode.Touch,
-              generos = remember(generos, naDorama) {
-                if (naDorama) {
-                  listOf(Genero(Tmdb.GENERO_DORAMAS, "Todos os Doramas")) + generos
-                } else {
-                  listOf(
+              generos = remember(generos, aba, naDorama) {
+                when {
+                  naDorama -> listOf(Genero(Tmdb.GENERO_DORAMAS, "Todos os Doramas")) + generos
+                  aba == 1 -> listOf(
+                    Genero(Tmdb.GENERO_LANCAMENTOS, "Lançamentos"),
+                    Genero(Tmdb.GENERO_RELIGIOSOS, "Filmes Religiosos")
+                  ) + generos
+                  aba == 2 -> listOf(
+                    Genero(Tmdb.GENERO_LANCAMENTOS, "Lançamentos"),
+                    Genero(Tmdb.GENERO_DORAMAS, "Doramas")
+                  ) + generos
+                  else -> listOf(
                     Genero(Tmdb.GENERO_LANCAMENTOS, "Lançamentos"),
                     Genero(Tmdb.GENERO_DORAMAS, "Doramas"),
                     Genero(Tmdb.GENERO_RELIGIOSOS, "Filmes Religiosos")
@@ -1099,9 +1536,13 @@ fun TelaCatalogo(
               ativo = baseAtiva,
               estado = estadoFileiras,
               focoAssistirDestaque = focoAssistirDestaque,
+              cabecalhoFocado = cabecalhoTemFoco,
+              subindoCabecalho = subindoParaCabecalho,
+              resetarCicloInicio = resetarCicloInicio,
               aoRegistrarFocoPrimeiraFileira = { focarPrimeiraFileira = it },
               aoRegistrarFocarBloco = { focarBlocoPorChave = it },
               aoExpandirDestaque = { entrarNoDestaque(viaDpad = false) },
+              aoMarcarDestaqueExpandido = { destaqueExpandido = true },
               aoColapsarDestaqueParaDescer = { if (ehTv && !retrato) destaqueExpandido = false },
               aoSubirParaCabecalho = { subirParaCabecalho() },
               aoSubirParaAssistir = {
@@ -1125,6 +1566,7 @@ fun TelaCatalogo(
                 origemAntesDaGrade = OrigemRetornoFoco.FILEIRA
                 ultimoBlocoKey = BlocoCatalogo.DeCategorias.chave
                 ultimoIndiceGrade = -1
+                tipoCategoriaEscolhida = null
                 generoEscolhido = g
               },
               aoVerTodosFileira = { f ->
@@ -1132,8 +1574,10 @@ fun TelaCatalogo(
                 ultimoBlocoKey = BlocoCatalogo.DeFileira(f).chave
                 ultimoIndiceGrade = -1
                 if (f.generoId != null) {
+                  tipoCategoriaEscolhida = f.tipo
                   generoEscolhido = Genero(f.generoId, f.nome)
                 } else {
+                  tipoCategoriaEscolhida = null
                   verTodosTitulo = f.nome
                   verTodosLista = f.itens
                 }
@@ -1162,10 +1606,21 @@ fun TelaCatalogo(
               itens = if (verTodosTitulo != null) verTodosLista else grade,
               titulo = verTodosTitulo ?: generoEscolhido?.nome ?: "Catálogo",
               subtitulo = when (generoEscolhido?.id) {
-                Tmdb.GENERO_LANCAMENTOS -> "Últimos 12 meses"
+                Tmdb.GENERO_LANCAMENTOS -> when {
+                  tipoCategoriaEscolhida == Tipo.SERIE || aba == 2 -> "Séries • Últimos 12 meses"
+                  tipoCategoriaEscolhida == Tipo.FILME || aba == 1 -> "Filmes • Últimos 12 meses"
+                  else -> "Filmes e Séries • Últimos 12 meses"
+                }
                 Tmdb.GENERO_DORAMAS -> "K-Dramas & Séries Asiáticas"
-                Tmdb.GENERO_RELIGIOSOS -> "Fé, Bíblicos e Cristãos"
-                else -> if (naDorama && generoEscolhido != null) "Doramas" else null
+                Tmdb.GENERO_RELIGIOSOS -> "Filmes • Fé, Bíblicos e Cristãos"
+                else -> when {
+                  naDorama && generoEscolhido != null -> "Doramas"
+                  tipoCategoriaEscolhida == Tipo.SERIE || aba == 2 -> "Séries"
+                  tipoCategoriaEscolhida == Tipo.FILME || aba == 1 -> "Filmes"
+                  inicio && generoEscolhido != null && generoSerieEquivalente(generoEscolhido!!.id) != null -> "Filmes e Séries"
+                  inicio && generoEscolhido != null -> "Filmes"
+                  else -> null
+                }
               },
               larguraCard = larguraCardGrade,
               compacto = compacto,
@@ -1204,11 +1659,50 @@ fun TelaCatalogo(
         }
       }
     }
+
+    if (!ehTv) {
+      BarraInferiorSmartphone(
+        abaSelecionada = aba,
+        buscaAberta = buscaAberta,
+        naGrade = naGrade,
+        emDetalhe = false,
+        aoIrInicio = {
+          busca = ""
+          generoEscolhido = null
+          tipoCategoriaEscolhida = null
+          verTodosTitulo = null
+          verTodosLista = emptyList()
+          aoTrocarAba(0)
+        },
+        aoAbrirCatalogoShorts = {
+          busca = ""
+          generoEscolhido = null
+          tipoCategoriaEscolhida = null
+          verTodosTitulo = null
+          verTodosLista = emptyList()
+          aoTrocarAba(ABA_SHORTS)
+        },
+        aoAbrirBusca = {
+          aoAbrirBusca()
+        },
+        aoAbrirMinha = {
+          busca = ""
+          generoEscolhido = null
+          tipoCategoriaEscolhida = null
+          verTodosTitulo = null
+          verTodosLista = emptyList()
+          aoTrocarAba(ABA_MINHA)
+        },
+        modifier = Modifier.align(Alignment.BottomCenter)
+      )
+    }
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Fileiras(
+  chaveTab: String,
   fileiras: List<Fileira>,
   continuar: List<Marca>,
   mostrarContinuar: Boolean,
@@ -1223,9 +1717,13 @@ private fun Fileiras(
   ativo: Boolean,
   estado: LazyListState,
   focoAssistirDestaque: FocusRequester,
+  cabecalhoFocado: Boolean,
+  subindoCabecalho: Boolean,
+  resetarCicloInicio: Int,
   aoRegistrarFocoPrimeiraFileira: (() -> Unit) -> Unit,
   aoRegistrarFocarBloco: ((String) -> Unit) -> Unit,
   aoExpandirDestaque: () -> Unit,
+  aoMarcarDestaqueExpandido: () -> Unit,
   aoColapsarDestaqueParaDescer: () -> Unit,
   aoSubirParaCabecalho: () -> Unit,
   aoSubirParaAssistir: () -> Unit,
@@ -1264,46 +1762,159 @@ private fun Fileiras(
     if (mostrarContinuar && itensContinuar.isNotEmpty()) {
       lista.add(BlocoCatalogo.DeContinuar)
     }
-    val posCategorias = if (fileiras.size > 1) (fileiras.size / 2).coerceAtLeast(1) else fileiras.size
+    // Posicao fixa da faixa de categorias apos as primeiras 4 fileiras para nao pular ao carregar lotes.
+    val posCategorias = minOf(4, fileiras.size)
     fileiras.forEachIndexed { idx, f ->
       if (idx == posCategorias && generos.isNotEmpty()) {
         lista.add(BlocoCatalogo.DeCategorias)
       }
       lista.add(BlocoCatalogo.DeFileira(f))
     }
-    if (fileiras.size <= 1 && generos.isNotEmpty()) {
+    if (fileiras.size < posCategorias && generos.isNotEmpty()) {
       lista.add(BlocoCatalogo.DeCategorias)
     }
     lista
   }
 
-  val focadoresDeBloco = remember { mutableStateMapOf<String, () -> Boolean>() }
+  val ctxFileiras = LocalContext.current
+  val ehTv = rememberEhTv()
+  val inputMode = LocalInputModeManager.current
+  val focadoresPorSlot = remember(chaveTab) { mutableStateMapOf<Int, Pair<String, () -> Boolean>>() }
+  var jobScrollSlot by remember(chaveTab) { mutableStateOf<Job?>(null) }
+  var ciclosVisiveis by remember(chaveTab) { mutableIntStateOf(3) }
+  var passouDoNovoInicio by remember(chaveTab) { mutableStateOf(false) }
+
+  LaunchedEffect(resetarCicloInicio) {
+    if (resetarCicloInicio > 0) {
+      passouDoNovoInicio = false
+    }
+  }
+
   val temHero = destaques.isNotEmpty()
   val deslocamentoHero = if (temHero) 1 else 0
+  val tamanhoCiclo = deslocamentoHero + blocos.size
+  val ciclosEfetivos = if (tamanhoCiclo > 0 && blocos.isNotEmpty()) ciclosVisiveis else if (tamanhoCiclo > 0) 1 else 0
+  val totalSlots = ciclosEfetivos * tamanhoCiclo
 
-  fun focarBloco(indiceBloco: Int) {
-    val bloco = blocos.getOrNull(indiceBloco) ?: return
-    val indiceLista = deslocamentoHero + indiceBloco
-    // Transfere o foco SINCRONAMENTE antes da rolagem sempre que o bloco ja estiver composto,
-    // garantindo que a categoria abaixo ja entre com o cartao widescreen aberto (como a imagem 1).
-    var jaFocou = focadoresDeBloco[bloco.chave]?.invoke() == true
-    escopo.launch {
-      if (indiceBloco == 0 && temHero) {
-        if (estado.firstVisibleItemIndex > 1) {
-          estado.scrollToItem(0)
-        } else if (estado.firstVisibleItemIndex == 1 && estado.firstVisibleItemScrollOffset > 0) {
-          estado.animateScrollToItem(0)
+  // Pre-aquece os 2 primeiros cards das 2 fileiras logo abaixo durante a rolagem vertical.
+  LaunchedEffect(estado, blocos, tamanhoCiclo, deslocamentoHero) {
+    if (blocos.isEmpty() || tamanhoCiclo <= 0) return@LaunchedEffect
+    snapshotFlow { estado.firstVisibleItemIndex }
+      .distinctUntilChanged()
+      .collect { primeiroIdx ->
+        for (delta in 1..2) {
+          val pos = (primeiroIdx + delta) % tamanhoCiclo
+          if (temHero && pos == 0) continue
+          val bloco = blocos.getOrNull(pos - deslocamentoHero)
+          if (bloco is BlocoCatalogo.DeFileira) {
+            precarregarImagens(ctxFileiras, bloco.fileira.itens, limiteCartaz = 4, limiteFundo = 1)
+          } else if (bloco is BlocoCatalogo.DeContinuar) {
+            precarregarImagens(ctxFileiras, itensContinuar, limiteCartaz = 4, limiteFundo = 1)
+          }
+        }
+      }
+  }
+
+  LaunchedEffect(estado, totalSlots, tamanhoCiclo, blocos.size, ehTv, retrato, temHero, destaqueExpandido, cabecalhoFocado, subindoCabecalho) {
+    if (tamanhoCiclo <= 0 || blocos.isEmpty()) return@LaunchedEffect
+    snapshotFlow {
+      Triple(
+        estado.firstVisibleItemIndex,
+        estado.firstVisibleItemScrollOffset,
+        estado.isScrollInProgress
+      )
+    }
+      .distinctUntilChanged()
+      .collect { (primeiroVisivel, offsetVisivel, rolando) ->
+        val ultimoVisivel = estado.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        if (totalSlots > 0 && ultimoVisivel >= totalSlots - maxOf(6, tamanhoCiclo / 2)) {
+          ciclosVisiveis += 2
+        }
+
+        if (subindoCabecalho || cabecalhoFocado) {
+          passouDoNovoInicio = false
+          return@collect
+        }
+
+        if (primeiroVisivel >= tamanhoCiclo) {
+          passouDoNovoInicio = true
+          if (!rolando) {
+            val destino = primeiroVisivel % tamanhoCiclo
+            if (destino == 0 && temHero) aoMarcarDestaqueExpandido()
+            estado.scrollToItem(destino, offsetVisivel)
+            passouDoNovoInicio = false
+            if (ehTv && inputMode.inputMode != InputMode.Touch) {
+              var focou = false
+              repeat(6) {
+                if (!focou) {
+                  focou = focadoresPorSlot[destino]?.second?.invoke() == true
+                  if (!focou) delay(16)
+                }
+              }
+            }
+          }
+        } else if (passouDoNovoInicio) {
+          // Depois que o novo banner inicial (card 3) passou para o topo (Imagem 2),
+          // bloqueia voltar para cima aos ultimos cards (Imagem 4) e fixa no novo inicio.
+          passouDoNovoInicio = false
+          if (temHero) aoMarcarDestaqueExpandido()
+          estado.scrollToItem(0, 0)
+          if (ehTv && inputMode.inputMode != InputMode.Touch) {
+            var focou = false
+            repeat(6) {
+              if (!focou) {
+                focou = focadoresPorSlot[0]?.second?.invoke() == true
+                if (!focou) delay(16)
+              }
+            }
+          }
+        } else if (ehTv && !retrato && temHero && destaqueExpandido && primeiroVisivel == 0 && offsetVisivel > 0 && !rolando) {
+          estado.scrollToItem(0, 0)
+        }
+      }
+  }
+
+  fun focarSlot(slotAlvo: Int) {
+    if (tamanhoCiclo <= 0 || slotAlvo < 0) return
+    if (blocos.isNotEmpty() && slotAlvo >= totalSlots - maxOf(4, tamanhoCiclo / 2)) {
+      ciclosVisiveis += 2
+    }
+    val limite = maxOf(totalSlots, ciclosVisiveis * tamanhoCiclo)
+    if (slotAlvo >= limite) return
+    val modoTvBox = ehTv && !retrato
+    val posNoCiclo = slotAlvo % tamanhoCiclo
+    val ehHeroAlvo = temHero && posNoCiclo == 0
+
+    // Cancela qualquer animacao anterior para que toques rapidos no D-pad deslizem direto ao destino.
+    jobScrollSlot?.cancel()
+
+    // Transfere o foco SINCRONAMENTE antes da rolagem sempre que o slot ja estiver composto.
+    var jaFocou = focadoresPorSlot[slotAlvo]?.second?.invoke() == true
+    jobScrollSlot = escopo.launch {
+      if (slotAlvo == 0 && temHero) {
+        if (estado.firstVisibleItemIndex > 3 || estado.firstVisibleItemIndex == 0) {
+          estado.scrollToItem(0, 0)
+        } else {
+          estado.animateScrollToItem(0, 0)
+        }
+      } else if (modoTvBox) {
+        val perto = kotlin.math.abs(slotAlvo - estado.firstVisibleItemIndex) <= 6
+        if (!jaFocou && !perto) {
+          estado.scrollToItem(slotAlvo, 0)
+        } else {
+          estado.animateScrollToItem(slotAlvo, 0)
         }
       } else {
-        val visivel = estado.layoutInfo.visibleItemsInfo.firstOrNull { it.index == indiceLista }
+        val visivel = estado.layoutInfo.visibleItemsInfo.firstOrNull { it.index == slotAlvo }
         val fora = visivel == null ||
           visivel.offset < 0 ||
           (visivel.offset + visivel.size) > estado.layoutInfo.viewportEndOffset
         if (fora) {
-          if (!jaFocou) {
-            estado.scrollToItem(indiceLista)
+          val perto = kotlin.math.abs(slotAlvo - estado.firstVisibleItemIndex) <= 6
+          if (!jaFocou && !perto) {
+            estado.scrollToItem(slotAlvo)
           } else {
-            estado.animateScrollToItem(indiceLista)
+            estado.animateScrollToItem(slotAlvo)
           }
         }
       }
@@ -1311,141 +1922,216 @@ private fun Fileiras(
       if (!jaFocou) {
         repeat(8) {
           if (!jaFocou) {
-            jaFocou = focadoresDeBloco[bloco.chave]?.invoke() == true
+            jaFocou = focadoresPorSlot[slotAlvo]?.second?.invoke() == true
             if (!jaFocou) delay(16)
+          }
+        }
+        if (modoTvBox && !ehHeroAlvo) {
+          val aposComposicao = estado.layoutInfo.visibleItemsInfo.firstOrNull { it.index == slotAlvo }
+          if (aposComposicao == null || aposComposicao.offset < -2 || aposComposicao.offset > 4) {
+            estado.scrollToItem(slotAlvo, 0)
           }
         }
       }
     }
   }
 
-  LaunchedEffect(blocos, temHero) {
+  LaunchedEffect(blocos, temHero, ciclosEfetivos, tamanhoCiclo) {
     aoRegistrarFocoPrimeiraFileira {
-      if (blocos.isNotEmpty()) focarBloco(0)
+      if (blocos.isNotEmpty()) focarSlot(deslocamentoHero)
     }
     aoRegistrarFocarBloco { chave ->
-      val idx = blocos.indexOfFirst { it.chave == chave }
-      if (idx >= 0) focarBloco(idx)
+      if (tamanhoCiclo <= 0) return@aoRegistrarFocarBloco
+      val visivelBase = estado.firstVisibleItemIndex
+      val candidatos = if (chave == "__hero__") {
+        if (temHero) (0 until ciclosEfetivos).map { it * tamanhoCiclo } else emptyList()
+      } else {
+        val idx = blocos.indexOfFirst { it.chave == chave }
+        if (idx >= 0) (0 until ciclosEfetivos).map { it * tamanhoCiclo + deslocamentoHero + idx } else emptyList()
+      }
+      val alvo = candidatos.minByOrNull { kotlin.math.abs(it - visivelBase) }
+      if (alvo != null) focarSlot(alvo)
+    }
+  }
+
+  val specPadrao = LocalBringIntoViewSpec.current
+  val specRolagemTv = remember(specPadrao, ehTv, retrato) {
+    if (!ehTv || retrato) {
+      specPadrao
+    } else {
+      object : BringIntoViewSpec {
+        override fun calculateScrollDistance(
+          offset: Float,
+          size: Float,
+          containerSize: Float
+        ): Float = 0f
+      }
     }
   }
 
   Box(Modifier.fillMaxSize()) {
-    LazyColumn(
-      state = estado,
-      modifier = Modifier.fillMaxSize(),
-      contentPadding = PaddingValues(bottom = 36.dp)
-    ) {
-      if (temHero) {
-        item(key = "hero_destaque") {
-          val seguro = qualDestaque.coerceIn(0, destaques.lastIndex)
-          val atual = destaques[seguro]
-          val chaveLogo = "${atual.tipo.chave}:${atual.id}"
-          LaunchedEffect(chaveLogo) {
-            if (atual.logo.isNullOrBlank() && logosDestaque[chaveLogo] == null) {
-              val encontrada = runCatching { Tmdb.logo(atual.tipo, atual.id) }.getOrNull()
-              if (!encontrada.isNullOrBlank()) {
-                logosDestaque[chaveLogo] = encontrada
-              }
-            }
-          }
-          Destaque(
-            item = atual,
-            logoUrl = atual.logo ?: logosDestaque[chaveLogo],
-            rotulo = rotuloDestaque,
-            altura = alturaHero,
-            compacto = compacto,
-            retrato = retrato,
-            expandido = destaqueExpandido,
-            focoAssistir = focoAssistirDestaque,
-            aoExpandir = aoExpandirDestaque,
-            aoSubir = aoSubirParaCabecalho,
-            aoDescer = {
-              aoColapsarDestaqueParaDescer()
-              if (blocos.isNotEmpty()) focarBloco(0)
-            },
-            aoAssistir = { aoAssistirDestaque(atual) },
-            aoInfo = { aoAbrirDoDestaque(atual) }
-          )
-        }
-      }
-
+    CompositionLocalProvider(LocalBringIntoViewSpec provides specRolagemTv) {
+      LazyColumn(
+        state = estado,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = if (!ehTv) 104.dp else 24.dp)
+      ) {
       if (carregando && fileiras.isEmpty() && itensContinuar.isEmpty()) {
         item(key = "carregando") {
           Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
             Rodinha()
           }
         }
-      }
-
-      itemsIndexed(blocos, key = { _, b -> b.chave }) { idxBloco, bloco ->
-        when (bloco) {
-          BlocoCatalogo.DeContinuar -> {
-            UmaFileiraContinuarInicio(
-              itens = itensContinuar,
-              mapaMarcas = mapaMarcas,
-              compacto = compacto,
-              retrato = retrato,
-              ativo = ativo && itemParaExcluir == null,
-              aoRegistrarFocador = { focadoresDeBloco[bloco.chave] = it },
-              aoSubirDaLinha = {
-                if (idxBloco == 0) {
-                  aoSubirParaAssistir()
-                } else {
-                  focarBloco(idxBloco - 1)
-                }
-              },
-              aoDescerDaLinha = {
-                if (idxBloco + 1 < blocos.size) focarBloco(idxBloco + 1)
-              },
-              aoAbrir = { item -> aoAbrirDaFileira(bloco.chave, item) },
-              aoSegurarOk = { item -> itemParaExcluir = item }
-            )
+      } else if (totalSlots > 0) {
+        items(
+          count = totalSlots,
+          key = { slot ->
+            val ciclo = slot / tamanhoCiclo
+            val pos = slot % tamanhoCiclo
+            if (temHero && pos == 0) {
+              "c${ciclo}_hero_destaque"
+            } else {
+              val bloco = blocos[pos - deslocamentoHero]
+              "c${ciclo}_${bloco.chave}"
+            }
           }
+        ) { slot ->
+          val ciclo = slot / tamanhoCiclo
+          val pos = slot % tamanhoCiclo
 
-          is BlocoCatalogo.DeFileira -> {
-            UmaFileira(
-              f = bloco.fileira,
+          if (temHero && pos == 0) {
+            val chaveSlot = "c${ciclo}_hero_destaque"
+            val focoHeroLocal = remember(chaveSlot) { FocusRequester() }
+            val focoUsado = if (ciclo == 0) focoAssistirDestaque else focoHeroLocal
+            val seguro = qualDestaque.coerceIn(0, destaques.lastIndex)
+            val atual = destaques[seguro]
+            val chaveLogo = "${atual.tipo.chave}:${atual.id}"
+
+            LaunchedEffect(slot, chaveSlot, focoUsado) {
+              focadoresPorSlot[slot] = chaveSlot to {
+                runCatching { focoUsado.requestFocus(); true }.getOrDefault(false)
+              }
+            }
+            DisposableEffect(slot, chaveSlot) {
+              onDispose {
+                if (focadoresPorSlot[slot]?.first == chaveSlot) {
+                  focadoresPorSlot.remove(slot)
+                }
+              }
+            }
+
+            LaunchedEffect(chaveLogo) {
+              if (atual.logo.isNullOrBlank() && logosDestaque[chaveLogo] == null) {
+                val encontrada = runCatching { Tmdb.logo(atual.tipo, atual.id) }.getOrNull()
+                if (!encontrada.isNullOrBlank()) {
+                  logosDestaque[chaveLogo] = encontrada
+                }
+              }
+            }
+
+            Destaque(
+              item = atual,
+              logoUrl = atual.logo ?: logosDestaque[chaveLogo],
+              rotulo = rotuloDestaque,
+              altura = alturaHero,
               compacto = compacto,
               retrato = retrato,
-              ativo = ativo && itemParaExcluir == null,
-              aoRegistrarFocador = { focadoresDeBloco[bloco.chave] = it },
-              aoSubirDaLinha = {
-                // Na subida da 1a fileira, passa pelo botao Assistir do slide antes do cabecalho.
-                if (idxBloco == 0) {
-                  aoSubirParaAssistir()
+              topoExtra = 0.dp,
+              expandido = destaqueExpandido || ciclo > 0,
+              focoAssistir = focoUsado,
+              aoExpandir = aoExpandirDestaque,
+              aoSubir = {
+                if (slot == 0) {
+                  aoSubirParaCabecalho()
                 } else {
-                  focarBloco(idxBloco - 1)
+                  focarSlot(slot - 1)
                 }
               },
-              aoDescerDaLinha = {
-                if (idxBloco + 1 < blocos.size) focarBloco(idxBloco + 1)
+              aoDescer = {
+                if (ciclo == 0) aoColapsarDestaqueParaDescer()
+                if (blocos.isNotEmpty()) focarSlot(slot + 1)
               },
-              aoAbrir = { item -> aoAbrirDaFileira(bloco.chave, item) },
-              aoPrecisarDeMais = { aoCarregarMaisFileira(bloco.fileira) },
-              aoVerTodos = { aoVerTodosFileira(bloco.fileira) }
+              aoAssistir = { aoAssistirDestaque(atual) },
+              aoInfo = { aoAbrirDoDestaque(atual) }
             )
-          }
+          } else {
+            val bloco = blocos[pos - deslocamentoHero]
+            val chaveSlot = "c${ciclo}_${bloco.chave}"
+            DisposableEffect(slot, chaveSlot) {
+              onDispose {
+                if (focadoresPorSlot[slot]?.first == chaveSlot) {
+                  focadoresPorSlot.remove(slot)
+                }
+              }
+            }
 
-          BlocoCatalogo.DeCategorias -> {
-            FileiraDeCategorias(
-              generos = generos,
-              compacto = compacto,
-              retrato = retrato,
-              aoRegistrarFocador = { focadoresDeBloco[bloco.chave] = it },
-              aoSubirDaLinha = {
-                if (idxBloco == 0) {
-                  aoSubirParaAssistir()
-                } else {
-                  focarBloco(idxBloco - 1)
+            val subirDaLinha: () -> Unit = {
+              when {
+                slot == 0 -> aoSubirParaCabecalho()
+                slot == 1 && temHero -> aoSubirParaAssistir()
+                else -> focarSlot(slot - 1)
+              }
+            }
+            val descerDaLinha: () -> Unit = { focarSlot(slot + 1) }
+            val espacoFimCiclo = if (pos == tamanhoCiclo - 1) {
+              if (compacto || retrato) 16.dp else 22.dp
+            } else {
+              0.dp
+            }
+
+            Box(Modifier.padding(bottom = espacoFimCiclo)) {
+              when (bloco) {
+                BlocoCatalogo.DeContinuar -> {
+                  UmaFileiraContinuarInicio(
+                    chaveLinha = chaveSlot,
+                    slot = slot,
+                    itens = itensContinuar,
+                    mapaMarcas = mapaMarcas,
+                    compacto = compacto,
+                    retrato = retrato,
+                    ativo = ativo && itemParaExcluir == null,
+                    aoRegistrarFocador = { focador -> focadoresPorSlot[slot] = chaveSlot to focador },
+                    aoSubirDaLinha = subirDaLinha,
+                    aoDescerDaLinha = descerDaLinha,
+                    aoAbrir = { item -> aoAbrirDaFileira(bloco.chave, item) },
+                    aoSegurarOk = { item -> itemParaExcluir = item }
+                  )
                 }
-              },
-              aoDescerDaLinha = {
-                if (idxBloco + 1 < blocos.size) focarBloco(idxBloco + 1)
-              },
-              aoGenero = aoGenero
-            )
+
+                is BlocoCatalogo.DeFileira -> {
+                  UmaFileira(
+                    chaveLinha = chaveSlot,
+                    slot = slot,
+                    f = bloco.fileira,
+                    compacto = compacto,
+                    retrato = retrato,
+                    ativo = ativo && itemParaExcluir == null,
+                    aoRegistrarFocador = { focador -> focadoresPorSlot[slot] = chaveSlot to focador },
+                    aoSubirDaLinha = subirDaLinha,
+                    aoDescerDaLinha = descerDaLinha,
+                    aoAbrir = { item -> aoAbrirDaFileira(bloco.chave, item) },
+                    aoPrecisarDeMais = { aoCarregarMaisFileira(bloco.fileira) },
+                    aoVerTodos = { aoVerTodosFileira(bloco.fileira) }
+                  )
+                }
+
+                BlocoCatalogo.DeCategorias -> {
+                  FileiraDeCategorias(
+                    slot = slot,
+                    generos = generos,
+                    compacto = compacto,
+                    retrato = retrato,
+                    aoRegistrarFocador = { focador -> focadoresPorSlot[slot] = chaveSlot to focador },
+                    aoSubirDaLinha = subirDaLinha,
+                    aoDescerDaLinha = descerDaLinha,
+                    aoGenero = aoGenero
+                  )
+                }
+              }
+            }
           }
         }
+      }
       }
     }
 
@@ -1460,14 +2146,14 @@ private fun Fileiras(
           itemParaExcluir = null
           escopo.launch {
             delay(40)
-            if (blocos.isNotEmpty()) focarBloco(0)
+            if (blocos.isNotEmpty()) focarSlot(deslocamentoHero)
           }
         },
         aoFechar = {
           itemParaExcluir = null
           escopo.launch {
             delay(40)
-            if (blocos.isNotEmpty()) focarBloco(0)
+            if (blocos.isNotEmpty()) focarSlot(deslocamentoHero)
           }
         }
       )
@@ -1475,8 +2161,24 @@ private fun Fileiras(
   }
 }
 
+private fun formatarTempoRestante(m: Marca): String? {
+  if (m.duracao <= 0L) return null
+  val restanteMin = ((m.duracao - m.posicao).coerceAtLeast(0L) / 60_000L).toInt()
+  return when {
+    restanteMin >= 60 -> {
+      val h = restanteMin / 60
+      val min = restanteMin % 60
+      if (min > 0) "${h}h ${min}min restante(s)" else "${h}h restante(s)"
+    }
+    restanteMin > 0 -> "${restanteMin}min restante(s)"
+    else -> "Quase terminando"
+  }
+}
+
 @Composable
 private fun UmaFileiraContinuarInicio(
+  chaveLinha: String,
+  slot: Int,
   itens: List<Item>,
   mapaMarcas: Map<String, Marca>,
   compacto: Boolean,
@@ -1488,21 +2190,22 @@ private fun UmaFileiraContinuarInicio(
   aoAbrir: (Item) -> Unit,
   aoSegurarOk: (Item) -> Unit
 ) {
-  val focoLinha = remember { FocusRequester() }
+  val focoLinha = remember(chaveLinha) { FocusRequester() }
 
-  LaunchedEffect(itens.size) {
+  LaunchedEffect(slot, chaveLinha, itens.size) {
     aoRegistrarFocador {
       runCatching { focoLinha.requestFocus(); true }.getOrDefault(false)
     }
   }
 
-  Column(Modifier.padding(top = if (compacto) 10.dp else 14.dp)) {
+  val ehTv = rememberEhTv()
+  Column(Modifier.padding(top = if (ehTv && !retrato) (if (compacto) 2.dp else 6.dp) else if (compacto) 8.dp else 12.dp)) {
     CabecalhoFileira(
       titulo = "Continuar assistindo",
       compacto = compacto
     )
     CarrosselFocoFixo(
-      chaveLinha = "inicio_continuar",
+      chaveLinha = chaveLinha,
       itens = itens,
       compacto = compacto,
       retrato = retrato,
@@ -1513,16 +2216,20 @@ private fun UmaFileiraContinuarInicio(
       aoAbrir = aoAbrir,
       etiquetaEpisodioDe = { item ->
         val m = mapaMarcas["${item.tipo.chave}:${item.id}"]
-        if (m != null && m.tipo.ehSerie) "T${m.temporada} · E${m.episodio}" else null
+        if (m != null && m.tipo.ehSerie) "T${m.temporada} E${m.episodio} • Episódio ${m.episodio}" else null
       },
       progressoDe = { item ->
         mapaMarcas["${item.tipo.chave}:${item.id}"]?.fracao
+      },
+      tempoRestanteDe = { item ->
+        mapaMarcas["${item.tipo.chave}:${item.id}"]?.let(::formatarTempoRestante)
       },
       aoSegurarOk = aoSegurarOk
     )
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Destaque(
   item: Item,
@@ -1531,6 +2238,7 @@ private fun Destaque(
   altura: Dp,
   compacto: Boolean,
   retrato: Boolean,
+  topoExtra: Dp = 0.dp,
   expandido: Boolean,
   focoAssistir: FocusRequester,
   aoExpandir: () -> Unit,
@@ -1539,23 +2247,39 @@ private fun Destaque(
   aoAssistir: () -> Unit,
   aoInfo: () -> Unit
 ) {
+  val ehTv = rememberEhTv()
   val formaHero = RoundedCornerShape(14.dp)
   val fonteToque = remember { MutableInteractionSource() }
+  var classificacao by remember(item.tipo, item.id) { mutableStateOf<ClassificacaoIndicativa?>(null) }
+  val bloquearBringIntoViewHero = remember(ehTv, retrato) {
+    object : BringIntoViewResponder {
+      override fun calculateRectForParent(localRect: Rect): Rect = localRect
+      override suspend fun bringChildIntoView(localRect: () -> Rect?) {
+        // Impede que focar Assistir / Mais informacoes empurre o banner para baixo do cabecalho na TV Box.
+      }
+    }
+  }
+
+  LaunchedEffect(item.tipo, item.id) {
+    classificacao = runCatching { Tmdb.classificacao(item.tipo, item.id) }.getOrNull()
+  }
 
   Box(
     Modifier
       .fillMaxWidth()
+      .then(if (ehTv && !retrato) Modifier.bringIntoViewResponder(bloquearBringIntoViewHero) else Modifier)
+      .padding(top = topoExtra)
       .height(altura)
       .padding(
         start = if (compacto) 12.dp else 22.dp,
         end = if (compacto) 12.dp else 22.dp,
         top = if (compacto) 2.dp else 4.dp,
-        bottom = if (compacto) 6.dp else 8.dp
+        bottom = if (compacto) 4.dp else 6.dp
       )
       .clip(formaHero)
       .border(
         width = if (expandido) 1.5.dp else 1.dp,
-        color = if (expandido) Color(0xCCFFFFFF) else Color(0x28FFFFFF),
+        color = if (expandido) Color(0x88FFFFFF) else Color(0x22FFFFFF),
         shape = formaHero
       )
       .clickable(interactionSource = fonteToque, indication = null) {
@@ -1585,7 +2309,7 @@ private fun Destaque(
           .fillMaxSize()
           .background(
             Brush.horizontalGradient(
-              listOf(Color(0xE6080D1A), Color(0x99080D1A), Color(0x18080D1A))
+              listOf(Color(0xEB090A0F), Color(0x9E090A0F), Color(0x14090A0F))
             )
           )
       )
@@ -1595,13 +2319,59 @@ private fun Destaque(
           .background(
             Brush.verticalGradient(
               listOf(
-                Color(0x22080D1A),
-                if (retrato) Color(0x66080D1A) else Color.Transparent,
-                Color(if (retrato) 0xF5080D1A else 0xE6080D1A)
+                Color(0x1A090A0F),
+                if (retrato) Color(0x55090A0F) else Color.Transparent,
+                Color(if (retrato) 0xF5090A0F else 0xEC090A0F)
               )
             )
           )
       )
+    }
+
+    if (!retrato) {
+      Row(
+        Modifier
+          .align(Alignment.BottomEnd)
+          .padding(
+            end = if (compacto) 16.dp else 26.dp,
+            bottom = if (compacto) 16.dp else 24.dp
+          ),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Box(
+          Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xB8090A0F))
+            .border(0.75.dp, Color(0x30FFFFFF), RoundedCornerShape(6.dp))
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+        ) {
+          Text(
+            text = rotulo,
+            color = Color.White,
+            fontSize = if (compacto) 9.5.sp else 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+          )
+        }
+        if (item.nota != null) {
+          Box(
+            Modifier
+              .clip(RoundedCornerShape(6.dp))
+              .background(Color(0xB8090A0F))
+              .border(0.75.dp, Color(0x30FFFFFF), RoundedCornerShape(6.dp))
+              .padding(horizontal = 9.dp, vertical = 4.dp)
+          ) {
+            Text(
+              text = "★ ${item.nota} no TMDB",
+              color = Cor.warn,
+              fontSize = if (compacto) 9.5.sp else 10.5.sp,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1
+            )
+          }
+        }
+      }
     }
 
     Column(
@@ -1615,8 +2385,8 @@ private fun Destaque(
       LogoDoTitulo(
         titulo = item.titulo,
         logoUrl = logoUrl,
-        alturaMaxima = if (retrato) 72.dp else if (compacto) 78.dp else 112.dp,
-        larguraMaxima = if (retrato) 260.dp else if (compacto) 270.dp else 400.dp,
+        alturaMaxima = if (retrato) 70.dp else if (compacto) 74.dp else 104.dp,
+        larguraMaxima = if (retrato) 250.dp else if (compacto) 260.dp else 380.dp,
         tamanhoFonteFallback = if (compacto || retrato) 24.sp else 34.sp,
         maxLinhasFallback = 2
       )
@@ -1639,50 +2409,38 @@ private fun Destaque(
 
         Text(
           meta,
-          color = Color(0xFFE2E8F0),
+          color = Color(0xFFE5E7EB),
           fontSize = if (compacto) 11.sp else 12.5.sp,
           fontWeight = FontWeight.SemiBold,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f, fill = false)
         )
-        if (item.nota != null) {
+        if (classificacao != null) {
+          SeloClassificacao(selo = classificacao!!.selo, compacto = compacto)
+        }
+        if (item.nota != null && retrato) {
           Text(
             "★ ${item.nota}",
             color = Cor.warn,
-            fontSize = if (compacto) 11.sp else 12.5.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold
-          )
-        }
-        Box(
-          Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(Cor.accentStrong)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-          Text(
-            rotulo,
-            color = Color.White,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.6.sp,
-            maxLines = 1
           )
         }
       }
 
       AnimatedVisibility(
         visible = expandido,
-        enter = fadeIn(tween(170)) + expandVertically(tween(170)),
-        exit = fadeOut(tween(110)) + shrinkVertically(tween(110))
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(100))
       ) {
         Column {
           if (item.sinopse.isNotEmpty()) {
             Vao(if (compacto) 5 else 8)
             Text(
               item.sinopse,
-              color = Color(0xFFCBD5E1),
-              fontSize = if (compacto) 11.5.sp else 13.5.sp,
+              color = Color(0xFFD1D5DB),
+              fontSize = if (compacto) 11.5.sp else 13.sp,
               lineHeight = if (compacto) 15.sp else 18.sp,
               maxLines = 2,
               overflow = TextOverflow.Ellipsis,
@@ -1690,7 +2448,7 @@ private fun Destaque(
                 when {
                   retrato -> 0.96f
                   compacto -> 0.72f
-                  else -> 0.56f
+                  else -> 0.54f
                 }
               )
             )
@@ -1721,14 +2479,16 @@ private fun Destaque(
                 .focusRequester(focoAssistir)
                 .let { if (retrato) it.weight(1f) else it },
               jeito = Jeito.PRIMARIO,
-              pequeno = compacto || retrato
+              pequeno = compacto || retrato,
+              pilula = true
             ) { aoAssistir() }
             Botao(
               "Mais informações",
               modifier = Modifier
                 .testTag("hero_info_button")
                 .let { if (retrato) it.weight(1.25f) else it },
-              pequeno = compacto || retrato
+              pequeno = compacto || retrato,
+              pilula = true
             ) { aoInfo() }
           }
         }
@@ -1744,20 +2504,26 @@ private fun CabecalhoFileira(
   dica: String? = null,
   aoVerTodos: (() -> Unit)? = null
 ) {
+  val ehTv = rememberEhTv()
+  val padH = when {
+    ehTv -> if (compacto) 18.dp else 28.dp
+    compacto -> 14.dp
+    else -> 24.dp
+  }
   Row(
     Modifier
       .fillMaxWidth()
       .padding(
-        start = if (compacto) 14.dp else 24.dp,
-        end = if (compacto) 14.dp else 24.dp,
-        bottom = if (compacto) 4.dp else 6.dp
+        start = padH,
+        end = padH,
+        bottom = if (ehTv) (if (compacto) 4.dp else 6.dp) else (if (compacto) 4.dp else 6.dp)
       ),
     verticalAlignment = Alignment.CenterVertically
   ) {
     Text(
       titulo,
       color = Cor.text,
-      fontSize = if (compacto) 15.sp else 18.sp,
+      fontSize = if (ehTv) (if (compacto) 16.sp else 19.sp) else (if (compacto) 15.sp else 18.sp),
       fontWeight = FontWeight.Bold,
       modifier = Modifier.weight(1f),
       maxLines = 1,
@@ -1772,7 +2538,7 @@ private fun CabecalhoFileira(
         maxLines = 1
       )
     }
-    if (aoVerTodos != null) {
+    if (aoVerTodos != null && !ehTv) {
       BotaoVerTodos(compacto = compacto, aoTocar = aoVerTodos)
     }
   }
@@ -1786,7 +2552,7 @@ private fun BotaoVerTodos(compacto: Boolean, aoTocar: () -> Unit) {
     Modifier
       .focusProperties { canFocus = false }
       .clip(RoundedCornerShape(8.dp))
-      .background(if (hovered) Color(0xFF1E2D4A) else Color(0xFF141E33))
+      .background(if (hovered) Color(0x33FFFFFF) else Color(0xFF171A23))
       .border(1.dp, if (hovered) Color.White else Cor.lineSoft, RoundedCornerShape(8.dp))
       .hoverable(interactionSource = fonte)
       .clickable(interactionSource = fonte, indication = null) { aoTocar() }
@@ -1797,7 +2563,7 @@ private fun BotaoVerTodos(compacto: Boolean, aoTocar: () -> Unit) {
   ) {
     Text(
       "Ver todos ›",
-      color = if (hovered) Cor.text else Cor.muted,
+      color = if (hovered) Color.White else Cor.muted,
       fontSize = if (compacto) 11.5.sp else 12.5.sp,
       fontWeight = FontWeight.SemiBold
     )
@@ -1806,6 +2572,8 @@ private fun BotaoVerTodos(compacto: Boolean, aoTocar: () -> Unit) {
 
 @Composable
 private fun UmaFileira(
+  chaveLinha: String,
+  slot: Int,
   f: Fileira,
   compacto: Boolean,
   retrato: Boolean,
@@ -1817,22 +2585,23 @@ private fun UmaFileira(
   aoPrecisarDeMais: () -> Unit,
   aoVerTodos: () -> Unit
 ) {
-  val chaveLinha = "${f.tipo.chave}_${f.nome}"
   val focoLinha = remember(chaveLinha) { FocusRequester() }
 
-  LaunchedEffect(chaveLinha) {
+  LaunchedEffect(slot, chaveLinha) {
     aoRegistrarFocador {
       runCatching { focoLinha.requestFocus(); true }.getOrDefault(false)
     }
   }
 
-  Column(Modifier.padding(top = if (compacto) 10.dp else 16.dp)) {
+  val ehTv = rememberEhTv()
+  Column(Modifier.padding(top = if (ehTv && !retrato) (if (compacto) 2.dp else 6.dp) else if (compacto) 8.dp else 14.dp)) {
     CabecalhoFileira(f.nome, compacto, aoVerTodos = aoVerTodos)
     CarrosselFocoFixo(
       chaveLinha = chaveLinha,
       itens = f.itens,
       compacto = compacto,
       retrato = retrato,
+      ehTop10 = f.ehTop10,
       focoLinha = focoLinha,
       ativo = ativo,
       aoSubirDaLinha = aoSubirDaLinha,
@@ -1848,6 +2617,7 @@ private fun UmaFileira(
  */
 @Composable
 private fun FileiraDeCategorias(
+  slot: Int,
   generos: List<Genero>,
   compacto: Boolean,
   retrato: Boolean,
@@ -1890,7 +2660,7 @@ private fun FileiraDeCategorias(
     }
   }
 
-  LaunchedEffect(generos) {
+  LaunchedEffect(slot, generos) {
     aoRegistrarFocador {
       if (generos.isEmpty()) {
         false
@@ -1908,7 +2678,8 @@ private fun FileiraDeCategorias(
     }
   }
 
-  Column(Modifier.padding(top = if (compacto) 12.dp else 18.dp)) {
+  val ehTv = rememberEhTv()
+  Column(Modifier.padding(top = if (ehTv && !retrato) (if (compacto) 6.dp else 8.dp) else if (compacto) 12.dp else 18.dp)) {
     CabecalhoFileira("Categorias", compacto)
     LazyRow(
       state = estadoCat,
@@ -1940,18 +2711,8 @@ private fun FileiraDeCategorias(
       }
     ) {
       itemsIndexed(generos) { idx, g ->
-        val cores = when (g.id) {
-          Tmdb.GENERO_LANCAMENTOS -> COR_CATEGORIA_LANCAMENTOS
-          Tmdb.GENERO_DORAMAS -> COR_CATEGORIA_DORAMAS
-          Tmdb.GENERO_RELIGIOSOS -> COR_CATEGORIA_RELIGIOSOS
-          else -> {
-            val offsetCor = (idx - 1).coerceAtLeast(0)
-            CORES_CATEGORIAS[offsetCor % CORES_CATEGORIAS.size]
-          }
-        }
         CartaoCategoria(
           nome = g.nome,
-          cores = cores,
           largura = larguraCardCat,
           compacto = compacto,
           modifier = Modifier.focusRequester(focos[idx]),
@@ -1972,7 +2733,6 @@ private fun FileiraDeCategorias(
 @Composable
 private fun CartaoCategoria(
   nome: String,
-  cores: Pair<Color, Color>,
   largura: Dp,
   compacto: Boolean,
   modifier: Modifier = Modifier,
@@ -1983,12 +2743,13 @@ private fun CartaoCategoria(
   val focado by fonte.collectIsFocusedAsState()
   val hovered by fonte.collectIsHoveredAsState()
   val destaque = focado || hovered
-  val forma = RoundedCornerShape(10.dp)
+  val forma = RoundedCornerShape(12.dp)
 
   LaunchedEffect(focado) {
     aoMudarFoco(focado)
   }
 
+  val ehTv = rememberEhTv()
   Box(
     modifier
       .padding(vertical = 4.dp)
@@ -1999,12 +2760,18 @@ private fun CartaoCategoria(
         }
       }
       .width(largura)
-      .height(if (compacto) 66.dp else 90.dp)
+      .height(if (ehTv) (if (compacto) 46.dp else 52.dp) else (if (compacto) 58.dp else 72.dp))
       .clip(forma)
-      .background(Brush.linearGradient(listOf(cores.first, cores.second)))
+      .background(
+        if (destaque) {
+          Brush.linearGradient(listOf(Color.White, Color(0xFFE5E7EB)))
+        } else {
+          Brush.linearGradient(listOf(Color(0xFF1D202B), Color(0xFF14161E)))
+        }
+      )
       .border(
-        width = if (destaque) 2.5.dp else 1.dp,
-        color = if (destaque) Color.White else Color(0x26FFFFFF),
+        width = if (destaque) 2.dp else 1.dp,
+        color = if (destaque) Color.White else Color(0x28FFFFFF),
         shape = forma
       )
       .hoverable(interactionSource = fonte)
@@ -2015,8 +2782,8 @@ private fun CartaoCategoria(
   ) {
     Text(
       nome.uppercase(),
-      color = Color.White,
-      fontSize = if (compacto) 12.5.sp else 15.sp,
+      color = if (destaque) Color(0xFF090A0F) else Color.White,
+      fontSize = if (compacto) 12.5.sp else 14.5.sp,
       fontWeight = FontWeight.ExtraBold,
       letterSpacing = 0.9.sp,
       maxLines = 1,
@@ -2104,12 +2871,15 @@ private fun Grade(
       return@Column
     }
 
+    val ehTvGrade = rememberEhTv()
     LazyVerticalGrid(
       columns = GridCells.Adaptive(larguraCard.dp),
       state = estado,
       contentPadding = PaddingValues(
-        horizontal = if (compacto) 14.dp else 24.dp,
-        vertical = 10.dp
+        start = if (compacto) 14.dp else 24.dp,
+        top = 10.dp,
+        end = if (compacto) 14.dp else 24.dp,
+        bottom = if (!ehTvGrade) 104.dp else 10.dp
       ),
       horizontalArrangement = Arrangement.spacedBy(if (compacto) 10.dp else 14.dp),
       verticalArrangement = Arrangement.spacedBy(if (compacto) 14.dp else 18.dp),
@@ -2201,6 +2971,14 @@ private fun MinhaMovFlix(
           }
         }
       }
+      delay(175)
+      val aposExpansao = estado.layoutInfo.visibleItemsInfo.firstOrNull { it.index == seguro }
+      val cortado = aposExpansao == null ||
+        aposExpansao.offset < 0 ||
+        (aposExpansao.offset + aposExpansao.size) > estado.layoutInfo.viewportEndOffset
+      if (cortado) {
+        estado.animateScrollToItem(seguro)
+      }
     }
   }
 
@@ -2213,11 +2991,12 @@ private fun MinhaMovFlix(
     }
   }
 
+  val ehTvMinha = rememberEhTv()
   Box(Modifier.fillMaxSize()) {
     LazyColumn(
       state = estado,
       modifier = Modifier.fillMaxSize(),
-      contentPadding = PaddingValues(bottom = 32.dp)
+      contentPadding = PaddingValues(bottom = if (!ehTvMinha) 104.dp else 32.dp)
     ) {
       if (itensContinuar.isNotEmpty()) {
         item(key = "minha_continuar") {
@@ -2238,15 +3017,22 @@ private fun MinhaMovFlix(
                 if (minhaPos <= 0) aoSubirParaCabecalho() else focarLinhaMinha(minhaPos - 1)
               },
               aoDescerDaLinha = {
-                if (minhaPos + 1 < ordemFocos.size) focarLinhaMinha(minhaPos + 1)
+                if (minhaPos + 1 < ordemFocos.size) {
+                  focarLinhaMinha(minhaPos + 1)
+                } else if (ordemFocos.isNotEmpty()) {
+                  focarLinhaMinha(0)
+                }
               },
               aoAbrir = { item -> aoAbrir(minhaPos.coerceAtLeast(0), item) },
               etiquetaEpisodioDe = { item ->
                 val m = mapaMarcas["${item.tipo.chave}:${item.id}"]
-                if (m != null && m.tipo.ehSerie) "T${m.temporada} · E${m.episodio}" else null
+                if (m != null && m.tipo.ehSerie) "T${m.temporada} E${m.episodio} • Episódio ${m.episodio}" else null
               },
               progressoDe = { item ->
                 mapaMarcas["${item.tipo.chave}:${item.id}"]?.fracao
+              },
+              tempoRestanteDe = { item ->
+                mapaMarcas["${item.tipo.chave}:${item.id}"]?.let(::formatarTempoRestante)
               },
               aoSegurarOk = { item -> itemParaExcluir = item }
             )
@@ -2274,7 +3060,11 @@ private fun MinhaMovFlix(
                 if (minhaPos <= 0) aoSubirParaCabecalho() else focarLinhaMinha(minhaPos - 1)
               },
               aoDescerDaLinha = {
-                if (minhaPos + 1 < ordemFocos.size) focarLinhaMinha(minhaPos + 1)
+                if (minhaPos + 1 < ordemFocos.size) {
+                  focarLinhaMinha(minhaPos + 1)
+                } else if (ordemFocos.isNotEmpty()) {
+                  focarLinhaMinha(0)
+                }
               },
               aoAbrir = { item -> aoAbrir(minhaPos.coerceAtLeast(0), item) }
             )
@@ -2298,7 +3088,11 @@ private fun MinhaMovFlix(
                 if (minhaPos <= 0) aoSubirParaCabecalho() else focarLinhaMinha(minhaPos - 1)
               },
               aoDescerDaLinha = {
-                if (minhaPos + 1 < ordemFocos.size) focarLinhaMinha(minhaPos + 1)
+                if (minhaPos + 1 < ordemFocos.size) {
+                  focarLinhaMinha(minhaPos + 1)
+                } else if (ordemFocos.isNotEmpty()) {
+                  focarLinhaMinha(0)
+                }
               },
               aoAbrir = { item -> aoAbrir(minhaPos.coerceAtLeast(0), item) }
             )

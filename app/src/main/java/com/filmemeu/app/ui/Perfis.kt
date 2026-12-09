@@ -1,5 +1,6 @@
 package com.filmemeu.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
@@ -37,12 +38,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -55,6 +70,7 @@ import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /*
  * "Quem vai assistir?" - a mesma tela do site, traco por traco.
@@ -77,15 +93,19 @@ private val CARA_EM_FOCO = 112
 /** A calha a esquerda onde o lapis mora, para ele nao cair fora da tela. */
 private val CALHA_DO_LAPIS = 52.dp
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun TelaPerfis(
+  visivel: Boolean = true,
+  aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
   aoMudarCarregamento: (Boolean) -> Unit = {},
   aoEscolher: (Perfil) -> Unit,
-  aoSair: () -> Unit
+  aoSair: () -> Unit,
+  aoAbrirAtualizacao: (() -> Unit)? = null
 ) {
   val ctx = LocalContext.current
   val escopo = rememberCoroutineScope()
+  val inputMode = LocalInputModeManager.current
 
   var lista by remember { mutableStateOf<List<Perfil>>(emptyList()) }
   var recado by remember { mutableStateOf<String?>(null) }
@@ -105,18 +125,15 @@ fun TelaPerfis(
   suspend fun recarregar() {
     carregando = true
     try {
-      lista = try {
-        Conta.garantirPerfis()
-      } catch (e: com.filmemeu.app.net.HttpErro) {
-        if (e.codigo == 401 && Conta.renovar(ctx)) {
-          Conta.garantirPerfis()
-        } else {
-          throw e
-        }
+      val carregados = withTimeoutOrNull(8000L) { Conta.garantirPerfis(ctx) }
+      if (carregados != null) {
+        lista = carregados
+        recado = if (lista.isEmpty()) "Não achamos nenhum perfil nesta conta." else null
+      } else {
+        recado = "Demorou para responder. Verifique a internet e tente de novo."
       }
-      recado = if (lista.isEmpty()) "Nao achamos nenhum perfil nesta conta." else null
     } catch (_: Exception) {
-      recado = "Nao deu para ler os perfis. Tente de novo."
+      recado = "Não deu para ler os perfis. Tente de novo."
     }
     carregando = false
   }
@@ -143,10 +160,68 @@ fun TelaPerfis(
 
   val ehTv = rememberEhTv()
   val emEdicao = editando != null || criandoNovo
+  val focosPerfis = remember(lista.size) { List(lista.size) { FocusRequester() } }
+  var perfisTemFoco by remember { mutableStateOf(false) }
 
-  BoxWithConstraints(Modifier.fillMaxSize().background(Cor.bg)) {
+  fun focarPerfilPadrao() {
+    if (lista.isEmpty() || focosPerfis.isEmpty()) return
+    val idx = lista.indexOfFirst { it.id == Conta.perfil?.id }.takeIf { it >= 0 } ?: 0
+    if (idx < focosPerfis.size) {
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      runCatching { focosPerfis[idx].requestFocus() }
+    }
+  }
+
+  LaunchedEffect(lista.size, emEdicao, visivel) {
+    aoRegistrarRecuperarFoco {
+      if (!emEdicao && visivel) {
+        focarPerfilPadrao()
+      }
+    }
+  }
+
+  LaunchedEffect(lista.size, carregando, emEdicao, visivel, ehTv) {
+    if (!carregando && !emEdicao && visivel && ehTv && lista.isNotEmpty()) {
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      repeat(6) {
+        if (!perfisTemFoco) {
+          focarPerfilPadrao()
+          delay(28)
+        }
+      }
+    }
+  }
+
+  BackHandler(enabled = emEdicao) {
+    editando = null
+    criandoNovo = false
+  }
+
+  BoxWithConstraints(
+    Modifier
+      .fillMaxSize()
+      .background(Cor.bg)
+      .onFocusChanged { perfisTemFoco = it.hasFocus }
+      .onPreviewKeyEvent { ev ->
+        if (ehTv && !emEdicao && visivel && !perfisTemFoco && ev.type == KeyEventType.KeyDown &&
+          (ev.key == Key.DirectionUp ||
+            ev.key == Key.DirectionDown ||
+            ev.key == Key.DirectionLeft ||
+            ev.key == Key.DirectionRight ||
+            ev.key == Key.DirectionCenter ||
+            ev.key == Key.Enter ||
+            ev.key == Key.NumPadEnter ||
+            ev.key == Key.ButtonA)
+        ) {
+          focarPerfilPadrao()
+          true
+        } else {
+          false
+        }
+      }
+  ) {
     val retrato = maxWidth < 600.dp
-    val calhaLapis = if (retrato) 40.dp else CALHA_DO_LAPIS
+    val calhaLapis = if (retrato) 48.dp else CALHA_DO_LAPIS
     val sempreMostrarNome = !ehTv || retrato
 
     if (capas.isNotEmpty()) {
@@ -245,22 +320,31 @@ fun TelaPerfis(
 
         if (recado != null) {
           Text(recado!!, color = Cor.danger, fontSize = 13.sp)
-          Vao(14)
+          Vao(10)
+          if (lista.isEmpty() && !carregando) {
+            Botao("Tentar novamente", jeito = Jeito.PRIMARIO, pequeno = true) {
+              escopo.launch { recarregar() }
+            }
+            Vao(14)
+          }
         }
         if (carregando) Rodinha()
 
+        val contaConectada = Conta.entrou
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          lista.forEach { p ->
+          lista.forEachIndexed { idx, p ->
             UmPerfil(
               p = p,
               calhaLapis = calhaLapis,
+              podeEditar = contaConectada,
               sempreMostrarNome = sempreMostrarNome,
+              focoPrincipal = focosPerfis.getOrNull(idx),
               aoTocar = { aoEscolher(p) },
               aoEditar = { editando = p }
             )
           }
 
-          if (lista.count { !it.infantil } < 3) {
+          if (contaConectada && lista.count { !it.infantil } < 3) {
             NovoPerfil(
               calhaLapis = calhaLapis,
               sempreMostrarNome = sempreMostrarNome
@@ -269,9 +353,22 @@ fun TelaPerfis(
         }
 
         Vao(20)
-        BotaoTexto("Sair da conta", tamanho = 14) {
-          Conta.sair(ctx)
-          aoSair()
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+          BotaoTexto(if (contaConectada) "Sair da conta" else "Entrar com o Google", tamanho = 14) {
+            aoSair()
+          }
+          if (Conta.ehAdmin && aoAbrirAtualizacao != null) {
+            BotaoTexto(
+              "Publicar atualização",
+              tamanho = 14,
+              modifier = Modifier.testTag("admin_update_profiles_button")
+            ) {
+              aoAbrirAtualizacao()
+            }
+          }
         }
       } else {
         EditorDePerfil(
@@ -280,7 +377,7 @@ fun TelaPerfis(
           aoSalvar = { nome, cor, figura ->
             escopo.launch {
               try {
-                Conta.salvarPerfil(editando?.id, nome, cor, figura)
+                Conta.salvarPerfil(ctx, editando?.id, nome, cor, figura)
               } catch (_: Exception) {
                 recado = "Nao deu para salvar o perfil."
               }
@@ -294,7 +391,7 @@ fun TelaPerfis(
             if (quem != null) {
               escopo.launch {
                 try {
-                  Conta.apagarPerfil(quem.id)
+                  Conta.apagarPerfil(ctx, quem.id)
                 } catch (_: Exception) {
                   recado = "Nao deu para excluir o perfil."
                 }
@@ -321,7 +418,9 @@ fun TelaPerfis(
 private fun UmPerfil(
   p: Perfil,
   calhaLapis: Dp = CALHA_DO_LAPIS,
+  podeEditar: Boolean = true,
   sempreMostrarNome: Boolean = false,
+  focoPrincipal: FocusRequester? = null,
   aoTocar: () -> Unit,
   aoEditar: () -> Unit
 ) {
@@ -335,18 +434,17 @@ private fun UmPerfil(
   )
 
   Row(verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.size(calhaLapis), contentAlignment = Alignment.Center) {
-      if (!p.infantil) {
+    if (podeEditar) {
+      Box(Modifier.size(calhaLapis), contentAlignment = Alignment.Center) {
         val caneta = remember { MutableInteractionSource() }
         val canetaEmFoco by caneta.collectIsFocusedAsState()
         val canetaHovered by caneta.collectIsHoveredAsState()
         val canetaDestaque = canetaEmFoco || canetaHovered
-        Text(
-          "✎",
-          color = if (canetaDestaque) Cor.text else Cor.muted,
-          fontSize = 18.sp,
+        Box(
           modifier = Modifier
-            .size(40.dp)
+            .testTag("edit_profile_button_${p.id}")
+            .semantics { contentDescription = "Editar perfil ${p.nome}" }
+            .size(48.dp)
             .border(
               if (canetaDestaque) 3.dp else 0.dp,
               if (canetaDestaque) Cor.accent else Color.Transparent,
@@ -354,15 +452,23 @@ private fun UmPerfil(
             )
             .hoverable(interactionSource = caneta)
             .focusable(interactionSource = caneta)
-            .clickable(interactionSource = caneta, indication = null) { aoEditar() }
-            .padding(top = 8.dp),
-          textAlign = TextAlign.Center
-        )
+            .aoConfirmarTecla(aoConfirmar = aoEditar)
+            .clickable(interactionSource = caneta, indication = null) { aoEditar() },
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            "✎",
+            color = if (canetaDestaque) Cor.text else Cor.muted,
+            fontSize = 19.sp,
+            textAlign = TextAlign.Center
+          )
+        }
       }
     }
 
     Box(
       Modifier
+        .then(if (focoPrincipal != null) Modifier.focusRequester(focoPrincipal) else Modifier)
         .size(lado)
         .border(
           if (destaque) 3.dp else 0.dp,
@@ -371,6 +477,7 @@ private fun UmPerfil(
         )
         .hoverable(interactionSource = fonte)
         .focusable(interactionSource = fonte)
+        .aoConfirmarTecla(aoConfirmar = aoTocar)
         .clickable(interactionSource = fonte, indication = null) { aoTocar() },
       contentAlignment = Alignment.Center
     ) {
@@ -430,6 +537,7 @@ private fun NovoPerfil(
         )
         .hoverable(interactionSource = fonte)
         .focusable(interactionSource = fonte)
+        .aoConfirmarTecla(aoConfirmar = aoTocar)
         .clickable(interactionSource = fonte, indication = null) { aoTocar() },
       contentAlignment = Alignment.Center
     ) {

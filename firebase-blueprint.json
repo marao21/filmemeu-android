@@ -1,0 +1,225 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated Google user metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the signed-in user."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name from Google profile."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional email address from Google profile."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on every update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["uid", "createdAt", "updatedAt"]
+    },
+    "Perfil": {
+      "title": "Perfil",
+      "description": "Viewer profile inside a MovFlix account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "nome": {
+          "type": "string",
+          "description": "Profile display name (1 to 30 characters)."
+        },
+        "infantil": {
+          "type": "boolean",
+          "description": "Whether this profile enforces kids content filtering."
+        },
+        "cor": {
+          "type": "string",
+          "description": "Hex color string for avatar background."
+        },
+        "figura": {
+          "type": "string",
+          "description": "Avatar icon identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on every update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "nome", "infantil", "cor", "figura", "createdAt", "updatedAt"]
+    },
+    "Progresso": {
+      "title": "Progresso",
+      "description": "Playback progress and resume state per profile and title.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "perfilId": {
+          "type": "string",
+          "description": "Profile document ID."
+        },
+        "tmdbId": {
+          "type": "integer",
+          "description": "TMDB title ID."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["filme", "serie", "anime"],
+          "description": "Media type key."
+        },
+        "titulo": {
+          "type": "string",
+          "description": "Title name."
+        },
+        "poster": {
+          "type": "string",
+          "description": "Optional poster URL."
+        },
+        "backdrop": {
+          "type": "string",
+          "description": "Optional backdrop URL."
+        },
+        "temporada": {
+          "type": "integer",
+          "description": "Season number (>= 1)."
+        },
+        "episodio": {
+          "type": "integer",
+          "description": "Episode number (>= 1)."
+        },
+        "segundo": {
+          "type": "integer",
+          "description": "Current playback position in seconds."
+        },
+        "duracao": {
+          "type": "integer",
+          "description": "Total duration in seconds."
+        },
+        "terminou": {
+          "type": "boolean",
+          "description": "Whether playback reached completion."
+        },
+        "vistoEmMs": {
+          "type": "integer",
+          "description": "Last watched timestamp in epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on every update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "perfilId",
+        "tmdbId",
+        "kind",
+        "titulo",
+        "temporada",
+        "episodio",
+        "segundo",
+        "duracao",
+        "terminou",
+        "vistoEmMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppAtualizacao": {
+      "title": "AppAtualizacao",
+      "description": "Remote app update configuration published by the verified admin.",
+      "type": "object",
+      "properties": {
+        "versaoCodigo": {
+          "type": "integer",
+          "description": "Target Android versionCode (>= 1)."
+        },
+        "versaoNome": {
+          "type": "string",
+          "description": "Human-readable version name (1 to 30 characters)."
+        },
+        "urlApk": {
+          "type": "string",
+          "description": "HTTPS/HTTP URL to download or open the updated APK release."
+        },
+        "notas": {
+          "type": "string",
+          "description": "Optional release notes shown to users."
+        },
+        "obrigatoria": {
+          "type": "boolean",
+          "description": "Whether the update prompt cannot be dismissed."
+        },
+        "atualizadoPorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the verified admin who published the update."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on every update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "versaoCodigo",
+        "versaoNome",
+        "urlApk",
+        "obrigatoria",
+        "atualizadoPorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Authenticated user document owned strictly by userId."
+    },
+    "/users/{userId}/perfis/{perfilId}": {
+      "schema": { "$ref": "#/entities/Perfil" },
+      "description": "Viewer profiles belonging to userId."
+    },
+    "/users/{userId}/progresso/{progressoId}": {
+      "schema": { "$ref": "#/entities/Progresso" },
+      "description": "Playback progress records belonging to userId."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppAtualizacao" },
+      "description": "App-wide update configuration readable by signed-in users and writable only by verified admin."
+    }
+  }
+}

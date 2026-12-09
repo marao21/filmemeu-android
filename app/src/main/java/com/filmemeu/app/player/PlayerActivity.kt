@@ -2,11 +2,18 @@ package com.filmemeu.app.player
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.LruCache
+import android.view.KeyEvent as AndroidKeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
@@ -14,12 +21,14 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -34,45 +43,67 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,23 +123,31 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
-import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.filmemeu.app.data.ClassificacaoIndicativa
+import com.filmemeu.app.data.EstiloLegenda
+import com.filmemeu.app.data.Fonte
 import com.filmemeu.app.data.Fontes
 import com.filmemeu.app.data.Guardados
+import com.filmemeu.app.data.LegendaOpcao
+import com.filmemeu.app.data.Legendas
 import com.filmemeu.app.data.Marca
+import com.filmemeu.app.data.PreferenciasLegenda
 import com.filmemeu.app.data.Progresso
+import com.filmemeu.app.data.TamanhoLegenda
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
 import com.filmemeu.app.net.Http
@@ -116,23 +155,62 @@ import com.filmemeu.app.ui.Cor
 import com.filmemeu.app.ui.LogoDoTitulo
 import com.filmemeu.app.ui.Rodinha
 import com.filmemeu.app.ui.Vao
+import com.filmemeu.app.ui.rememberEhTv
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.URI
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/** Opcao de audio disponivel no player (via servidor/idioma alternativo ou faixa embutida). */
+private data class OpcaoAudioPlayer(
+  val chave: String,
+  val rotulo: String,
+  val idiomaNormalizado: String,
+  val fonte: Fonte? = null,
+  val idiomaAlvoEmbutido: String? = null,
+  val grupoEmbutido: TrackGroup? = null,
+  val indiceFaixaEmbutida: Int = 0
+)
+
+private fun normalizarCodigoIdioma(raw: String?): String {
+  val n = raw?.trim()?.lowercase().orEmpty()
+  return when {
+    n.isEmpty() -> "pt-br"
+    n == "por" || n == "pob" || n == "pt" || n.startsWith("pt-") || n.contains("dub") || n.contains("portugu") -> "pt-br"
+    n == "eng" || n == "en" || n.startsWith("en-") || n.contains("ingl") || n.contains("english") -> "en-us"
+    n == "spa" || n == "es" || n.startsWith("es-") -> "es"
+    n == "kor" || n == "ko" -> "ko"
+    n == "jpn" || n == "ja" -> "ja"
+    else -> n
+  }
+}
+
+private fun idiomasEquivalentes(a: String?, b: String?): Boolean =
+  normalizarCodigoIdioma(a) == normalizarCodigoIdioma(b)
+
 /**
- * Player fullscreen do MovFlix, alinhado visualmente ao player da versao web:
- * - Tela cheia imersiva com barra inferior minimalista (titulo, play/pause,
- *   tempo 00:01 / 1:40:15, resolucao discreta e trilho com bolinha branca arrastavel/focavel).
- * - Funciona com toque no celular/tablet e com controle remoto em TV Box/Stick.
+ * Player fullscreen do MovFlix com:
+ * - Troca automatica de espelhos em caso de queda de servidor;
+ * - Botao de idiomas de audio (quando houver mais de um idioma no stream/servidores);
+ * - Legendas reais estilo Netflix (atalhos na barra inferior + modal Audio e Legendas +
+ *   personalizacao de tamanho e estilo: sombra, branco com preto, amarelo com preto, preto com branco);
+ * - Navegacao D-pad e botao Voltar/Mouse-Back sem perda de cursor na TV Box.
  */
 class PlayerActivity : ComponentActivity() {
+
+  private var ignorarUpMouseBack = false
+  private var aoReceberDpadNaJanela: (() -> Boolean)? = null
 
   companion object {
     private const val URL = "url"
@@ -146,6 +224,9 @@ class PlayerActivity : ComponentActivity() {
     private const val EPISODIO = "episodio"
     private const val POSICAO = "posicao"
     private const val INICIAR_DO_INICIO = "iniciar_do_inicio"
+    private const val AO_VIVO = "ao_vivo"
+    private const val USER_AGENT = "user_agent"
+    private const val CATEGORIA_CANAL = "categoria_canal"
 
     fun abrir(
       ctx: Context,
@@ -159,7 +240,10 @@ class PlayerActivity : ComponentActivity() {
       episodio: Int,
       posicao: Long,
       fundo: String? = null,
-      iniciarDoInicio: Boolean = false
+      iniciarDoInicio: Boolean = false,
+      aoVivo: Boolean = false,
+      userAgent: String? = null,
+      categoriaCanal: String? = null
     ) {
       val i = Intent(ctx, PlayerActivity::class.java)
       if (!url.isNullOrBlank()) i.putExtra(URL, url)
@@ -173,6 +257,9 @@ class PlayerActivity : ComponentActivity() {
       i.putExtra(EPISODIO, episodio)
       i.putExtra(POSICAO, posicao)
       i.putExtra(INICIAR_DO_INICIO, iniciarDoInicio)
+      i.putExtra(AO_VIVO, aoVivo)
+      if (!userAgent.isNullOrBlank()) i.putExtra(USER_AGENT, userAgent)
+      if (!categoriaCanal.isNullOrBlank()) i.putExtra(CATEGORIA_CANAL, categoriaCanal)
       ctx.startActivity(i)
     }
   }
@@ -197,6 +284,9 @@ class PlayerActivity : ComponentActivity() {
     val episodio = intent.getIntExtra(EPISODIO, 1)
     val posicao = intent.getLongExtra(POSICAO, 0L)
     val iniciarDoInicio = intent.getBooleanExtra(INICIAR_DO_INICIO, false)
+    val aoVivo = intent.getBooleanExtra(AO_VIVO, false)
+    val userAgent = intent.getStringExtra(USER_AGENT)
+    val categoriaCanal = intent.getStringExtra(CATEGORIA_CANAL)
 
     if (url.isNullOrBlank() && id <= 0) {
       finish()
@@ -215,9 +305,55 @@ class PlayerActivity : ComponentActivity() {
         temporada = temporada,
         episodio = episodio,
         posicao = posicao,
-        iniciarDoInicio = iniciarDoInicio
+        iniciarDoInicio = iniciarDoInicio,
+        aoVivo = aoVivo,
+        userAgent = userAgent,
+        categoriaCanal = categoriaCanal,
+        aoRegistrarInterceptorDpad = { interceptor ->
+          aoReceberDpadNaJanela = interceptor
+        }
       ) { finish() }
     }
+  }
+
+  override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+    if ((ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS ||
+        ev.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE) &&
+      (ev.actionButton == MotionEvent.BUTTON_BACK || ev.actionButton == MotionEvent.BUTTON_SECONDARY)
+    ) {
+      if (ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+        onBackPressedDispatcher.onBackPressed()
+      }
+      return true
+    }
+    return super.dispatchGenericMotionEvent(ev)
+  }
+
+  override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+      val temBotaoBack = (ev.buttonState and (MotionEvent.BUTTON_BACK or MotionEvent.BUTTON_SECONDARY)) != 0
+      val temPrimario = (ev.buttonState and MotionEvent.BUTTON_PRIMARY) != 0
+      if (temBotaoBack && !temPrimario) {
+        ignorarUpMouseBack = true
+        onBackPressedDispatcher.onBackPressed()
+        return true
+      }
+    } else if (ignorarUpMouseBack) {
+      if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+        ignorarUpMouseBack = false
+      }
+      return true
+    }
+    return super.dispatchTouchEvent(ev)
+  }
+
+  override fun dispatchKeyEvent(event: AndroidKeyEvent): Boolean {
+    if (event.action == AndroidKeyEvent.ACTION_DOWN && ehTeclaNavegacaoDpadPlayer(event.keyCode)) {
+      if (aoReceberDpadNaJanela?.invoke() == true) {
+        return true
+      }
+    }
+    return super.dispatchKeyEvent(event)
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -225,11 +361,6 @@ class PlayerActivity : ComponentActivity() {
     if (hasFocus) ativarTelaCheiaImersiva()
   }
 
-  /**
-   * Inicia direto em tela cheia sem acionar o popup "Viewing full screen / Got it"
-   * do Android (que aparece quando BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE oculta
-   * todas as barras de uma vez).
-   */
   private fun ativarTelaCheiaImersiva() {
     WindowCompat.setDecorFitsSystemWindows(window, false)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -247,7 +378,19 @@ class PlayerActivity : ComponentActivity() {
   }
 }
 
-@OptIn(UnstableApi::class)
+private fun ehTeclaNavegacaoDpadPlayer(keyCode: Int): Boolean = when (keyCode) {
+  AndroidKeyEvent.KEYCODE_DPAD_UP,
+  AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+  AndroidKeyEvent.KEYCODE_DPAD_LEFT,
+  AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
+  AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+  AndroidKeyEvent.KEYCODE_ENTER,
+  AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
+  AndroidKeyEvent.KEYCODE_BUTTON_A -> true
+  else -> false
+}
+
+@kotlin.OptIn(UnstableApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun Palco(
   url: String?,
@@ -261,19 +404,73 @@ private fun Palco(
   episodio: Int,
   posicao: Long,
   iniciarDoInicio: Boolean,
+  aoVivo: Boolean = false,
+  userAgent: String? = null,
+  categoriaCanal: String? = null,
+  aoRegistrarInterceptorDpad: ((() -> Boolean)?) -> Unit = {},
   aoSair: () -> Unit
 ) {
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
+  val inputMode = LocalInputModeManager.current
+  val ehTv = rememberEhTv()
+  val escopo = rememberCoroutineScope()
+
+  val focoOculto = remember { FocusRequester() }
+  val focoVoltar = remember { FocusRequester() }
+  val focoReiniciar = remember { FocusRequester() }
+  val focoOpcoes = remember { FocusRequester() }
+  val focoProximo = remember { FocusRequester() }
+  val focoPlayPause = remember { FocusRequester() }
+  val focoTrilho = remember { FocusRequester() }
+  val focoBtnAudio1 = remember { FocusRequester() }
+  val focoBtnAudio2 = remember { FocusRequester() }
+  val focoBtnOutro = remember { FocusRequester() }
+  val focoBtnEstilo = remember { FocusRequester() }
+  val focoTentarNovamente = remember { FocusRequester() }
+
+  var ocultoTemFoco by remember { mutableStateOf(false) }
+  var controleTemFoco by remember { mutableStateOf(false) }
+  var trilhoTemFoco by remember { mutableStateOf(false) }
+  var proximoFocado by remember { mutableStateOf(false) }
+  var painelAudioTemFoco by remember { mutableStateOf(false) }
+  var painelEstiloTemFoco by remember { mutableStateOf(false) }
+  var falhaTemFoco by remember { mutableStateOf(false) }
+  var recuperarFocoPainelAudio by remember { mutableStateOf<(() -> Unit)?>(null) }
+  var recuperarFocoPainelEstilo by remember { mutableStateOf<(() -> Unit)?>(null) }
 
   var urlAtual by remember { mutableStateOf(url ?: "") }
   var refererAtual by remember { mutableStateOf(referer) }
-  var tentativa by remember { mutableStateOf(0) }
+  var ehHlsAtual by remember { mutableStateOf(true) }
+  var idiomaAtual by remember { mutableStateOf("pt-br") }
+  var idiomaDesejadoAoCarregar by remember { mutableStateOf<String?>(null) }
+  var tentativa by remember { mutableIntStateOf(0) }
   var tentouRenovar by remember { mutableStateOf(false) }
   var jaSaiuPorFalha by remember { mutableStateOf(false) }
   val refererRef = remember { AtomicReference(referer) }
+  val userAgentRef = remember { AtomicReference(userAgent) }
 
-  // Estado protegido do ponto de retomada para impedir que o polling zere a posicao durante o carregamento.
+  // Fontes disponiveis (espelhos de backup + streams em outros idiomas)
+  var fontesDisponiveis by remember { mutableStateOf<List<Fonte>>(emptyList()) }
+  var faixasAudioEmbutidas by remember { mutableStateOf<List<OpcaoAudioPlayer>>(emptyList()) }
+
+  // Legendas reais (OpenSubtitles v3 + faixas embutidas) e preferencias visuais Netflix
+  var prefsLegenda by remember { mutableStateOf(Legendas.lerPreferencias(ctx)) }
+  var legendasDisponiveis by remember { mutableStateOf<List<LegendaOpcao>>(emptyList()) }
+  var faixasLegendaEmbutidas by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+  var legendaAtivaId by remember {
+    mutableStateOf(
+      prefsLegenda.idiomaPreferido?.takeUnless { it == "off" }
+    )
+  }
+  var carregandoLegendas by remember { mutableStateOf(false) }
+
+  // Overlays Netflix: "Outro..." (Audio e Legendas) e "Engrenagem" (Tamanho e Estilo)
+  var painelAudioLegendasAberto by remember { mutableStateOf(false) }
+  var painelEstiloLegendaAberto by remember { mutableStateOf(false) }
+  var ultimoPainelOverlay by remember { mutableStateOf<FocusRequester?>(null) }
+
+  // Estado protegido do ponto de retomada
   var alvoRetomada by remember { mutableStateOf(if (iniciarDoInicio) 0L else posicao.coerceAtLeast(0L)) }
   var seekInicialPendente by remember { mutableStateOf(!iniciarDoInicio && posicao > 0L) }
   var jaComecouReproduzir by remember { mutableStateOf(false) }
@@ -283,17 +480,34 @@ private fun Palco(
   var quanto by remember { mutableStateOf(0L) }
   var guardado by remember { mutableStateOf(0L) }
   var qualidade by remember { mutableStateOf("") }
+  val poucaRam = remember { AbrConfig.ehDispositivoPoucaRam(ctx) }
+  var qualidadesDisponiveis by remember {
+    mutableStateOf(
+      listOf(OpcaoQualidadeVideo(AbrConfig.ID_AUTO, "Auto", 0, 0, 0, null, -1))
+    )
+  }
+  var qualidadeSelecionadaId by remember { mutableStateOf(AbrConfig.ID_AUTO) }
   var avisoPulo by remember { mutableStateOf<String?>(null) }
+
+  // Scrub estilo Netflix TV Box (faixa de miniaturas 10s a 10s acima da barra)
+  val modoTvPlayer = ehTv
+  var modoAvancoTvAtivo by remember { mutableStateOf(false) }
+  var posicaoScrubMs by remember { mutableStateOf(0L) }
+  var tocavaAntesScrub by remember { mutableStateOf(false) }
+  var ultimoPassoScrubAt by remember { mutableStateOf(0L) }
+  val extratorMiniaturas = remember { ExtratorMiniaturasScrub() }
 
   var classificacao by remember { mutableStateOf<ClassificacaoIndicativa?>(null) }
   var logoTituloUrl by remember { mutableStateOf<String?>(null) }
   var nomeEpisodio by remember { mutableStateOf<String?>(null) }
-  var totalEpisodios by remember { mutableStateOf(0) }
+  var totalEpisodios by remember { mutableIntStateOf(0) }
+  var temProximaTemporada by remember { mutableStateOf(false) }
   var mostrarClassificacao by remember { mutableStateOf(false) }
   var jaExibiuClassificacao by remember { mutableStateOf(false) }
 
   var procurandoProximo by remember { mutableStateOf(false) }
-  val escopo = rememberCoroutineScope()
+  var autoAvancarAoFinal by remember { mutableStateOf(false) }
+  var jaAutoAvancou by remember { mutableStateOf(false) }
   var carregando by remember { mutableStateOf(true) }
   var falha by remember { mutableStateOf<String?>(null) }
   var quieto by remember { mutableStateOf(true) }
@@ -301,40 +515,38 @@ private fun Palco(
   var videoPronto by remember { mutableStateOf(false) }
   var ultimoToque by remember { mutableStateOf(0L) }
 
-  var errosSeguidos by remember { mutableStateOf(0) }
+  var errosSeguidos by remember { mutableIntStateOf(0) }
   var pertoDeAcabarEstado by remember { mutableStateOf(false) }
+  var trocandoServidor by remember { mutableStateOf(false) }
+  val urlsComFalha = remember(id, temporada, episodio) { HashSet<String>() }
+  val rebuffersRecentes = remember { ArrayDeque<Long>() }
+  var ultimoEstadoReproducao by remember { mutableIntStateOf(Player.STATE_IDLE) }
+  var ultimoSeekAtMs by remember { mutableStateOf(0L) }
+
+  DisposableEffect(Unit) {
+    onDispose { extratorMiniaturas.limpar() }
+  }
+  LaunchedEffect(urlAtual) {
+    extratorMiniaturas.limpar()
+  }
+
+  val medidorBanda = remember { AbrConfig.criarMedidorBanda(ctx) }
+
+  val selecaoDeFaixas = remember {
+    AbrConfig.criarSeletorFaixas(
+      ctx = ctx,
+      poucaRam = poucaRam,
+      legendaAtiva = legendaAtivaId != null
+    )
+  }
 
   val player = remember {
     val fabricaHttp = OkHttpDataSource.Factory(Http.clienteVideo) {
-      Http.cabecalhosVideo(refererRef.get())
+      Http.cabecalhosVideo(refererRef.get(), userAgentRef.get())
     }
-    val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-    val poucaRam = am?.isLowRamDevice == true
-    val controleCarga = DefaultLoadControl.Builder()
-      .setBufferDurationsMs(
-        /* minBufferMs = */ 15_000,
-        /* maxBufferMs = */ if (poucaRam) 40_000 else 65_000,
-        /* bufferForPlaybackMs = */ 1_200,
-        /* bufferForPlaybackAfterRebufferMs = */ 2_500
-      )
-      .setTargetBufferBytes(if (poucaRam) 14 * 1024 * 1024 else 28 * 1024 * 1024)
-      .setPrioritizeTimeOverSizeThresholds(true)
-      .setBackBuffer(8_000, true)
-      .build()
-
-    // Adapta resolucao em 3.5s quando a rede oscilar e limita teto na TV Box para nao engasgar o decodificador.
-    val fabricaAdaptativa = AdaptiveTrackSelection.Factory(
-      /* minDurationForQualityIncreaseMs = */ 15_000,
-      /* maxDurationForQualityDecreaseMs = */ 3_500,
-      /* minDurationToRetainAfterDiscardMs = */ 15_000,
-      /* bandwidthFraction = */ 0.65f
-    )
-    val seletorFaixas = DefaultTrackSelector(ctx, fabricaAdaptativa).apply {
-      parameters = buildUponParameters()
-        .setViewportSizeToPhysicalDisplaySize(ctx, true)
-        .setMaxVideoSize(if (poucaRam) 1280 else 1920, if (poucaRam) 720 else 1080)
-        .build()
-    }
+    // DefaultDataSource permite streams HTTP/HTTPS e arquivos locais file:// (.srt) de legendas.
+    val fabricaDados = DefaultDataSource.Factory(ctx, fabricaHttp)
+    val controleCarga = AbrConfig.criarControleBuffer(poucaRam)
 
     val renderers = object : DefaultRenderersFactory(ctx) {
       override fun buildAudioSink(
@@ -357,26 +569,94 @@ private fun Palco(
       .build()
 
     ExoPlayer.Builder(ctx, renderers)
-      .setTrackSelector(seletorFaixas)
+      .setBandwidthMeter(medidorBanda)
+      .setTrackSelector(selecaoDeFaixas)
       .setMediaSourceFactory(
-        DefaultMediaSourceFactory(fabricaHttp)
-          .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
+        DefaultMediaSourceFactory(fabricaDados)
+          .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(3))
       )
       .setLoadControl(controleCarga)
       .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
       .setHandleAudioBecomingNoisy(true)
+      .setWakeMode(C.WAKE_MODE_NETWORK)
+      .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
       .build()
   }
 
-  fun prepararNoPlayer(endereco: String, ehHls: Boolean, posInicial: Long) {
+  fun construirConfiguracoesLegenda(
+    opcoes: List<LegendaOpcao>,
+    ativaId: String?
+  ): List<MediaItem.SubtitleConfiguration> {
+    return opcoes.mapNotNull { op ->
+      val arq = op.arquivoLocal ?: return@mapNotNull null
+      if (!arq.exists() || arq.length() < 16L) return@mapNotNull null
+      val flags = if (ativaId == op.id || ativaId == op.lang) C.SELECTION_FLAG_DEFAULT else 0
+      MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(arq))
+        .setId("sub_${op.id}")
+        .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+        .setLanguage(op.iso2)
+        .setLabel(op.rotulo)
+        .setSelectionFlags(flags)
+        .build()
+    }
+  }
+
+  fun aplicarSelecaoDeLegendaNasFaixas(ativaId: String?) {
+    val builder = selecaoDeFaixas.buildUponParameters()
+    if (ativaId == null) {
+      builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+      builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+      selecaoDeFaixas.parameters = builder.build()
+      return
+    }
+    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+    builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+
+    val op = legendasDisponiveis.firstOrNull { it.id == ativaId || it.lang == ativaId }
+    val alvoGrupo = player.currentTracks.groups.firstOrNull { grp ->
+      if (grp.type != C.TRACK_TYPE_TEXT) return@firstOrNull false
+      val f = grp.getTrackFormat(0)
+      val idFaixa = f.id.orEmpty()
+      val label = f.label.orEmpty()
+      val lang = f.language.orEmpty()
+      when {
+        op != null -> idFaixa == "sub_${op.id}" || (label == op.rotulo && lang == op.iso2)
+        else -> idFaixa == ativaId || label == ativaId || lang == ativaId
+      }
+    }
+    if (alvoGrupo != null) {
+      builder.setOverrideForType(TrackSelectionOverride(alvoGrupo.mediaTrackGroup, 0))
+    } else if (op != null) {
+      builder.setPreferredTextLanguage(op.iso2)
+    }
+    selecaoDeFaixas.parameters = builder.build()
+  }
+
+  fun prepararNoPlayer(
+    endereco: String,
+    ehHls: Boolean,
+    posInicial: Long,
+    forcarPlayWhenReady: Boolean? = null
+  ) {
+    ehHlsAtual = ehHls
     val b = MediaItem.Builder().setUri(endereco)
     if (ehHls) b.setMimeType(MimeTypes.APPLICATION_M3U8)
+    val configsLegenda = construirConfiguracoesLegenda(legendasDisponiveis, legendaAtivaId)
+    if (configsLegenda.isNotEmpty()) {
+      b.setSubtitleConfigurations(configsLegenda)
+    }
     val posSegura = posInicial.coerceAtLeast(0L)
     alvoRetomada = posSegura
     seekInicialPendente = posSegura > 0L
     onde = posSegura
     jaComecouReproduzir = false
     videoPronto = false
+    rebuffersRecentes.clear()
+    qualidade = ""
+    qualidadeSelecionadaId = AbrConfig.ID_AUTO
+    qualidadesDisponiveis = listOf(OpcaoQualidadeVideo(AbrConfig.ID_AUTO, "Auto", 0, 0, 0, null, -1))
+    AbrConfig.aplicarQualidadeVideo(selecaoDeFaixas, null, poucaRam)
+    val manterPlay = forcarPlayWhenReady ?: !abertura
     player.stop()
     val mediaItem = b.build()
     if (posSegura > 0L) {
@@ -384,9 +664,102 @@ private fun Palco(
     } else {
       player.setMediaItem(mediaItem)
     }
-    // Enquanto a vinheta MovFlix -> M roda, pre-carrega o filme e inicia no zoom do M.
-    player.playWhenReady = !abertura
+    player.playWhenReady = manterPlay
     player.prepare()
+    aplicarSelecaoDeLegendaNasFaixas(legendaAtivaId)
+  }
+
+  fun atualizarMediaComLegendaLocal(novaLegendaId: String?) {
+    legendaAtivaId = novaLegendaId
+    prefsLegenda = prefsLegenda.copy(idiomaPreferido = novaLegendaId ?: "off")
+    Legendas.salvarPreferencias(ctx, prefsLegenda)
+
+    if (novaLegendaId == null) {
+      aplicarSelecaoDeLegendaNasFaixas(null)
+      return
+    }
+
+    val op = legendasDisponiveis.firstOrNull { it.id == novaLegendaId || it.lang == novaLegendaId }
+    val jaTemNoPlayer = player.currentTracks.groups.any { grp ->
+      if (grp.type != C.TRACK_TYPE_TEXT) return@any false
+      val f = grp.getTrackFormat(0)
+      if (op != null) {
+        f.id == "sub_${op.id}" || (f.label == op.rotulo && f.language == op.iso2)
+      } else {
+        f.id == novaLegendaId || f.label == novaLegendaId || f.language == novaLegendaId
+      }
+    }
+
+    if (jaTemNoPlayer) {
+      aplicarSelecaoDeLegendaNasFaixas(novaLegendaId)
+    } else if (op != null && urlAtual.isNotBlank()) {
+      escopo.launch {
+        carregandoLegendas = true
+        val arq = op.arquivoLocal ?: Legendas.baixarSrt(ctx, op)
+        carregandoLegendas = false
+        if (arq != null) {
+          legendasDisponiveis = legendasDisponiveis.map {
+            if (it.id == op.id) it.copy(arquivoLocal = arq) else it
+          }
+          val posAtual = if (videoPronto && !seekInicialPendente) {
+            player.currentPosition.coerceAtLeast(0L)
+          } else {
+            alvoRetomada
+          }
+          val estavaTocando = player.playWhenReady
+          prepararNoPlayer(urlAtual, ehHlsAtual, posAtual, forcarPlayWhenReady = estavaTocando)
+        }
+      }
+    } else {
+      aplicarSelecaoDeLegendaNasFaixas(novaLegendaId)
+    }
+  }
+
+  fun selecionarServidor(nova: Fonte) {
+    if (nova.url == urlAtual) return
+    val posAtual = if (videoPronto && !seekInicialPendente) {
+      player.currentPosition.coerceAtLeast(0L)
+    } else {
+      alvoRetomada
+    }
+    val estavaTocando = player.playWhenReady
+    urlsComFalha.remove(nova.url)
+    idiomaDesejadoAoCarregar = normalizarCodigoIdioma(nova.idioma)
+    urlAtual = nova.url
+    refererAtual = nova.referer
+    refererRef.set(nova.referer)
+    idiomaAtual = normalizarCodigoIdioma(nova.idioma)
+    if (id > 0) Guardados.guardarFonte(ctx, nova)
+    carregando = true
+    prepararNoPlayer(nova.url, nova.ehHls, posAtual, forcarPlayWhenReady = estavaTocando)
+  }
+
+  fun selecionarAudio(opcao: OpcaoAudioPlayer) {
+    val idiomaAlvo = opcao.idiomaAlvoEmbutido ?: opcao.idiomaNormalizado
+    if (opcao.grupoEmbutido != null) {
+      idiomaDesejadoAoCarregar = null
+      val builder = selecaoDeFaixas.buildUponParameters()
+        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+        .setOverrideForType(TrackSelectionOverride(opcao.grupoEmbutido, opcao.indiceFaixaEmbutida))
+      selecaoDeFaixas.parameters = builder.build()
+      idiomaAtual = normalizarCodigoIdioma(opcao.idiomaNormalizado)
+    } else if (opcao.fonte != null && opcao.fonte.url != urlAtual) {
+      val posAtual = if (videoPronto && !seekInicialPendente) {
+        player.currentPosition.coerceAtLeast(0L)
+      } else {
+        alvoRetomada
+      }
+      val estavaTocando = player.playWhenReady
+      val nova = opcao.fonte
+      idiomaDesejadoAoCarregar = idiomaAlvo
+      urlAtual = nova.url
+      refererAtual = nova.referer
+      refererRef.set(nova.referer)
+      idiomaAtual = normalizarCodigoIdioma(idiomaAlvo)
+      if (id > 0) Guardados.guardarFonte(ctx, nova)
+      carregando = true
+      prepararNoPlayer(nova.url, nova.ehHls, posAtual, forcarPlayWhenReady = estavaTocando)
+    }
   }
 
   fun salvarProgressoAtual(posicaoForcada: Long? = null) {
@@ -410,11 +783,45 @@ private fun Palco(
     )
     Guardados.marcar(ctx, marca)
     val appCtx = ctx.applicationContext
-    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+    escopo.launch(Dispatchers.IO) {
       try {
         Progresso.guardar(appCtx, marca, terminou = terminou)
       } catch (_: Exception) {
       }
+    }
+  }
+
+  fun fecharComSeguranca() {
+    salvarProgressoAtual()
+    aoSair()
+  }
+
+  BackHandler(enabled = true) {
+    when {
+      modoAvancoTvAtivo -> {
+        modoAvancoTvAtivo = false
+        if (tocavaAntesScrub) player.play()
+        ultimoToque = System.currentTimeMillis()
+      }
+      painelEstiloLegendaAberto -> {
+        ultimoToque = System.currentTimeMillis()
+        painelEstiloLegendaAberto = false
+        escopo.launch {
+          runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+          delay(40)
+          runCatching { (ultimoPainelOverlay ?: focoBtnEstilo).requestFocus() }
+        }
+      }
+      painelAudioLegendasAberto -> {
+        ultimoToque = System.currentTimeMillis()
+        painelAudioLegendasAberto = false
+        escopo.launch {
+          runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+          delay(40)
+          runCatching { (ultimoPainelOverlay ?: focoBtnOutro).requestFocus() }
+        }
+      }
+      else -> fecharComSeguranca()
     }
   }
 
@@ -443,7 +850,7 @@ private fun Palco(
     aoSair()
   }
 
-  // Busca classificacao indicativa, logo oficial PNG do TMDB e episodios da temporada (se serie) em paralelo.
+  // Busca metadados (classificacao, logo, episodios) + espelhos/idiomas + legendas reais em paralelo.
   LaunchedEffect(id, tipo, temporada, episodio) {
     if (id > 0) {
       coroutineScope {
@@ -455,12 +862,88 @@ private fun Palco(
             nomeEpisodio = eps.firstOrNull { it.numero == episodio }?.nome
             totalEpisodios = maxOf(eps.maxOfOrNull { it.numero } ?: 0, eps.size)
           }
+          launch {
+            val temps = runCatching { Tmdb.temporadas(id) }.getOrNull().orEmpty()
+            temProximaTemporada = temps.any { it.numero == temporada + 1 }
+          }
+        }
+        launch {
+          val todas = runCatching {
+            Fontes.procurarTodas(tipo, id, temporada, episodio)
+          }.getOrDefault(emptyList())
+          if (todas.isNotEmpty()) {
+            fontesDisponiveis = todas
+            todas.firstOrNull { it.url == urlAtual }?.let { ativa ->
+              idiomaAtual = ativa.idioma
+            }
+          }
+        }
+        launch {
+          val imdb = Tmdb.imdbId(tipo, id) ?: return@launch
+          val ops = Legendas.buscar(imdb, tipo, temporada, episodio)
+          if (ops.isEmpty()) return@launch
+
+          // Pre-baixa PT-BR, Ingles e Espanhol para troca instantanea durante o video.
+          val prioritarias = ArrayList<LegendaOpcao>()
+          ops.firstOrNull { it.lang == "pob" }?.let(prioritarias::add)
+          ops.firstOrNull { it.lang == "por" }?.let(prioritarias::add)
+          ops.firstOrNull { it.lang == "eng" }?.let(prioritarias::add)
+          ops.firstOrNull { it.lang == "spa" }?.let(prioritarias::add)
+          val prefLang = prefsLegenda.idiomaPreferido?.takeUnless { it == "off" }
+          if (prefLang != null && prioritarias.none { it.id == prefLang || it.lang == prefLang }) {
+            ops.firstOrNull { it.id == prefLang || it.lang == prefLang }?.let(prioritarias::add)
+          }
+
+          val baixadas = prioritarias.distinctBy { it.id }.map { op ->
+            async {
+              val arq = Legendas.baixarSrt(ctx, op)
+              op.id to arq
+            }
+          }.awaitAll().toMap()
+
+          val prontas = ops.map { op ->
+            val arq = baixadas[op.id]
+            if (arq != null) op.copy(arquivoLocal = arq) else op
+          }
+          legendasDisponiveis = prontas
+
+          // Reaplica apenas se o usuario ja havia escolhido uma legenda antes.
+          val alvoPref = when {
+            prefsLegenda.idiomaPreferido == "off" -> null
+            prefsLegenda.idiomaPreferido != null ->
+              prontas.firstOrNull {
+                it.id == prefsLegenda.idiomaPreferido || it.lang == prefsLegenda.idiomaPreferido
+              }?.id
+            else -> null
+          }
+
+          if (alvoPref != null) {
+            legendaAtivaId = alvoPref
+            if (urlAtual.isNotBlank() && !jaSaiuPorFalha) {
+              val jaNoPlayer = player.currentTracks.groups.any { grp ->
+                grp.type == C.TRACK_TYPE_TEXT &&
+                  grp.getTrackFormat(0).id == "sub_$alvoPref"
+              }
+              if (!jaNoPlayer) {
+                val posAtual = if (videoPronto && !seekInicialPendente) {
+                  player.currentPosition.coerceAtLeast(0L)
+                } else {
+                  alvoRetomada
+                }
+                prepararNoPlayer(
+                  urlAtual,
+                  ehHlsAtual,
+                  posAtual,
+                  forcarPlayWhenReady = player.playWhenReady
+                )
+              }
+            }
+          }
         }
       }
     }
   }
 
-  // Exibe a classificacao indicativa no canto superior esquerdo por 6 segundos ao iniciar o video.
   LaunchedEffect(abertura, videoPronto, classificacao) {
     if (!abertura && videoPronto && classificacao != null && !jaExibiuClassificacao) {
       jaExibiuClassificacao = true
@@ -476,8 +959,6 @@ private fun Palco(
     falha = null
 
     coroutineScope {
-      // Sincroniza em paralelo o ponto mais recente salvo na nuvem para este titulo/perfil
-      // garantindo que qualquer dispositivo retome exatamente de onde parou.
       val nuvemAsync = if (tentativa == 0 && !iniciarDoInicio && id > 0) {
         async {
           withTimeoutOrNull(2500L) {
@@ -509,15 +990,17 @@ private fun Palco(
         }
       }
 
-      // 1) Se ja veio uma URL (ou se existe fonte guardada), valida e toca imediatamente.
       var candidataUrl = urlAtual
       var candidataRef = refererAtual
+      var candidataHls = ehHlsAtual
 
       if (candidataUrl.isBlank() && id > 0) {
         val guardada = Guardados.fonte(ctx, tipo, id, temporada, episodio)
         if (guardada != null) {
           candidataUrl = guardada.url
           candidataRef = guardada.referer
+          candidataHls = guardada.ehHls
+          idiomaAtual = guardada.idioma
         }
       }
 
@@ -527,21 +1010,27 @@ private fun Palco(
         if (ver is Fontes.ResultadoVerificacao.Valida) {
           urlAtual = ver.urlFinal
           refererAtual = ver.referer
+          ehHlsAtual = ver.ehHls
           refererRef.set(ver.referer)
           if (id > 0 && ver.urlFinal != candidataUrl) {
             Guardados.guardarFonte(
               ctx,
-              com.filmemeu.app.data.Fonte(tipo, id, temporada, episodio, ver.urlFinal, ver.referer)
+              Fonte(tipo, id, temporada, episodio, ver.urlFinal, ver.referer, ehHls = ver.ehHls, idioma = idiomaAtual)
             )
           }
           val posRetomada = resolverPosicaoInicial()
           prepararNoPlayer(ver.urlFinal, ver.ehHls, posRetomada)
           return@coroutineScope
+        } else if (aoVivo) {
+          // Streams IPTV ao vivo (ex.: MPEG-TS continuo ou HLS com token sensivel a sonda) vao direto para o ExoPlayer.
+          val pareceHls = candidataUrl.contains(".m3u8", ignoreCase = true) ||
+            candidataUrl.contains("/hls/", ignoreCase = true)
+          prepararNoPlayer(candidataUrl, pareceHls, 0L)
+          return@coroutineScope
         }
         if (id > 0) Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
       }
 
-      // 2) Busca em segundo plano por tras do player (sem travar a tela de informacoes).
       if (!tentouRenovar && id > 0) {
         tentouRenovar = true
         val nova = try {
@@ -551,7 +1040,12 @@ private fun Palco(
             temporada,
             episodio,
             ignorarUrl = candidataUrl.ifBlank { null }
-          )
+          ) ?: if (candidataUrl.isNotBlank()) {
+            // Se nenhum outro espelho abriu, tenta re-obter o servidor principal sem ignora-lo.
+            Fontes.procurar(tipo, id, temporada, episodio, ignorarUrl = null)
+          } else {
+            null
+          }
         } catch (_: Exception) {
           null
         }
@@ -559,6 +1053,8 @@ private fun Palco(
           Guardados.guardarFonte(ctx, nova)
           urlAtual = nova.url
           refererAtual = nova.referer
+          ehHlsAtual = nova.ehHls
+          idiomaAtual = nova.idioma
           refererRef.set(nova.referer)
           val posRetomada = resolverPosicaoInicial()
           prepararNoPlayer(nova.url, nova.ehHls, posRetomada)
@@ -566,9 +1062,106 @@ private fun Palco(
         }
       }
 
-      // 3) Se nao houver fonte disponivel, retorna automaticamente para a pagina de informacoes.
       carregando = false
       abertura = false
+      voltarPorIndisponivel()
+    }
+  }
+
+  fun tentarReservaOuRenovar(mensagemOscilacao: String) {
+    if (trocandoServidor) return
+    if (jaComecouReproduzir && !seekInicialPendente && player.currentPosition > 0L) {
+      alvoRetomada = player.currentPosition
+      onde = player.currentPosition
+      seekInicialPendente = true
+    }
+    if (errosSeguidos < 5 && id > 0) {
+      trocandoServidor = true
+      errosSeguidos++
+      tentouRenovar = true
+      carregando = true
+      falha = null
+      val falhaUrl = urlAtual
+      if (falhaUrl.isNotBlank()) urlsComFalha.add(falhaUrl)
+      escopo.launch {
+        try {
+          delay(350L * errosSeguidos)
+          // 1) Tenta primeiro espelhos ja descobertos em segundo plano (mesmo idioma e prioridade para HLS/OK.ru ABR).
+          val reservaLocal = fontesDisponiveis
+            .filter { it.url != falhaUrl && it.url !in urlsComFalha }
+            .sortedWith(
+              compareBy<Fonte>(
+                { if (idiomasEquivalentes(it.idioma, idiomaAtual)) 0 else 1 },
+                {
+                  when {
+                    it.nome.equals("OK.ru", ignoreCase = true) -> 0
+                    it.ehHls -> 1
+                    else -> 2
+                  }
+                }
+              )
+            )
+            .firstOrNull()
+
+          val escolhida = if (reservaLocal != null) {
+            val ver = Fontes.verificar(reservaLocal.url, reservaLocal.referer)
+            if (ver is Fontes.ResultadoVerificacao.Valida) {
+              reservaLocal.copy(
+                url = ver.urlFinal,
+                referer = ver.referer,
+                ehHls = ver.ehHls,
+                idiomasEmbutidos = ver.idiomasHls
+              )
+            } else {
+              urlsComFalha.add(reservaLocal.url)
+              null
+            }
+          } else {
+            null
+          }
+
+          val nova = escolhida ?: run {
+            Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
+            val todas = runCatching {
+              Fontes.procurarTodas(tipo, id, temporada, episodio)
+            }.getOrDefault(emptyList())
+            if (todas.isNotEmpty()) fontesDisponiveis = todas
+            todas.firstOrNull { it.url != falhaUrl && it.url !in urlsComFalha && idiomasEquivalentes(it.idioma, idiomaAtual) }
+              ?: todas.firstOrNull { it.url != falhaUrl && it.url !in urlsComFalha }
+              ?: todas.firstOrNull { it.url != falhaUrl }
+              ?: todas.firstOrNull()
+          }
+
+          if (nova != null) {
+            Guardados.guardarFonte(ctx, nova)
+            urlAtual = nova.url
+            refererAtual = nova.referer
+            ehHlsAtual = nova.ehHls
+            idiomaAtual = normalizarCodigoIdioma(nova.idioma)
+            refererRef.set(nova.referer)
+            tentativa++
+          } else {
+            carregando = false
+            abertura = false
+            if (jaComecouReproduzir) {
+              falha = mensagemOscilacao
+            } else {
+              voltarPorIndisponivel()
+            }
+          }
+        } finally {
+          trocandoServidor = false
+        }
+      }
+      return
+    }
+    carregando = false
+    abertura = false
+    if (aoVivo) {
+      falha = "Este canal está fora do ar ou indisponível no momento."
+    } else if (jaComecouReproduzir) {
+      falha = "A conexão com o servidor caiu."
+    } else {
       voltarPorIndisponivel()
     }
   }
@@ -578,20 +1171,111 @@ private fun Palco(
       override fun onIsPlayingChanged(estaTocando: Boolean) {
         tocando = estaTocando
         if (estaTocando) {
+          carregando = false
           jaComecouReproduzir = true
           videoPronto = true
           errosSeguidos = 0
         }
       }
 
+      override fun onTracksChanged(tracks: Tracks) {
+        val audios = ArrayList<OpcaoAudioPlayer>()
+        val textos = ArrayList<Pair<String, String>>()
+        val desejado = idiomaDesejadoAoCarregar
+        var indiceSelecionadoAtual: String? = null
+        var grupoParaForcar: TrackGroup? = null
+
+        for (grp in tracks.groups) {
+          if (grp.type == C.TRACK_TYPE_AUDIO && grp.length > 0) {
+            val fmt = grp.getTrackFormat(0)
+            val langRaw = fmt.language.orEmpty().lowercase()
+            val norm = normalizarCodigoIdioma(langRaw.ifBlank { fmt.label })
+            val rotulo = fmt.label?.takeIf { it.isNotBlank() }?.let { lbl ->
+              when {
+                lbl.equals("Portuguese", ignoreCase = true) || lbl.equals("Português", ignoreCase = true) -> "Português"
+                lbl.equals("English", ignoreCase = true) || lbl.equals("Inglês", ignoreCase = true) -> "Inglês [original]"
+                else -> lbl
+              }
+            } ?: Fonte.rotuloDeIdioma(norm)
+
+            if (grp.isSelected) {
+              indiceSelecionadoAtual = norm
+            }
+            if (desejado != null && grupoParaForcar == null && idiomasEquivalentes(desejado, norm)) {
+              grupoParaForcar = grp.mediaTrackGroup
+            }
+
+            audios.add(
+              OpcaoAudioPlayer(
+                chave = "emb_${audios.size}_$norm",
+                rotulo = rotulo,
+                idiomaNormalizado = norm,
+                grupoEmbutido = grp.mediaTrackGroup,
+                indiceFaixaEmbutida = 0
+              )
+            )
+          } else if (grp.type == C.TRACK_TYPE_TEXT && grp.length > 0) {
+            val fmt = grp.getTrackFormat(0)
+            val trackId = fmt.id.orEmpty()
+            // So lista aqui faixas embutidas no stream que nao vieram do nosso cache .srt
+            if (!trackId.startsWith("sub_")) {
+              val label = fmt.label?.takeIf { it.isNotBlank() }
+                ?: fmt.language?.let { Fonte.rotuloDeIdioma(it) }
+                ?: "Legenda ${textos.size + 1}"
+              textos.add((trackId.ifBlank { label }) to label)
+            }
+          }
+        }
+        faixasAudioEmbutidas = audios
+        faixasLegendaEmbutidas = textos
+        qualidadesDisponiveis = AbrConfig.extrairQualidadesVideo(tracks)
+        val resTracks = AbrConfig.resolucaoAtivaAtual(tracks, player.videoSize)
+        if (resTracks.isNotEmpty()) qualidade = resTracks
+
+        if (grupoParaForcar != null && desejado != null) {
+          idiomaDesejadoAoCarregar = null
+          selecaoDeFaixas.parameters = selecaoDeFaixas.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setOverrideForType(TrackSelectionOverride(grupoParaForcar, 0))
+            .build()
+          idiomaAtual = normalizarCodigoIdioma(desejado)
+        } else if (audios.size > 1 && indiceSelecionadoAtual != null) {
+          idiomaAtual = indiceSelecionadoAtual
+        }
+      }
+
       override fun onPlaybackStateChanged(estado: Int) {
         carregando = estado == Player.STATE_BUFFERING
+        val agora = System.currentTimeMillis()
+        if (estado == Player.STATE_BUFFERING &&
+          ultimoEstadoReproducao == Player.STATE_READY &&
+          jaComecouReproduzir &&
+          !seekInicialPendente &&
+          !abertura &&
+          !trocandoServidor &&
+          !modoAvancoTvAtivo &&
+          id > 0 &&
+          (agora - ultimoSeekAtMs) > 4_000L
+        ) {
+          rebuffersRecentes.addLast(agora)
+          while (rebuffersRecentes.isNotEmpty() && (agora - rebuffersRecentes.first()) > 35_000L) {
+            rebuffersRecentes.removeFirst()
+          }
+          val temEspelhoMelhor = fontesDisponiveis.any { it.url != urlAtual && it.url !in urlsComFalha }
+          if (rebuffersRecentes.size >= 3 && temEspelhoMelhor) {
+            rebuffersRecentes.clear()
+            tentarReservaOuRenovar("O servidor atual está travando.")
+          }
+        }
+        ultimoEstadoReproducao = estado
+
         if (estado == Player.STATE_READY) {
           val alvo = alvoRetomada
           if (seekInicialPendente && alvo > 0L) {
             val dur = player.duration
             val alvoSeguro = if (dur > 10_000L) alvo.coerceAtMost(dur - 5_000L) else alvo
             if (abs(player.currentPosition - alvoSeguro) > 3_000L) {
+              ultimoSeekAtMs = System.currentTimeMillis()
               player.seekTo(alvoSeguro)
             }
             onde = alvoSeguro
@@ -601,47 +1285,31 @@ private fun Palco(
           videoPronto = true
           errosSeguidos = 0
         }
+        if (estado == Player.STATE_ENDED &&
+          jaComecouReproduzir &&
+          !seekInicialPendente &&
+          !jaAutoAvancou
+        ) {
+          jaAutoAvancou = true
+          val dur = player.duration.takeIf { it > 0L } ?: quanto
+          if (dur > 0L) {
+            onde = dur
+            quanto = dur
+            salvarProgressoAtual(dur)
+          } else {
+            salvarProgressoAtual()
+          }
+          autoAvancarAoFinal = true
+        }
       }
 
       override fun onVideoSizeChanged(tamanho: VideoSize) {
-        qualidade = if (tamanho.height > 0) "${tamanho.height}p" else ""
+        val res = AbrConfig.resolucaoAtivaAtual(player.currentTracks, tamanho)
+        if (res.isNotEmpty()) qualidade = res
       }
 
       override fun onPlayerError(erro: PlaybackException) {
-        if (jaComecouReproduzir && !seekInicialPendente && player.currentPosition > 0L) {
-          alvoRetomada = player.currentPosition
-          onde = player.currentPosition
-          seekInicialPendente = true
-        }
-        if (errosSeguidos < 2 && id > 0) {
-          errosSeguidos++
-          tentouRenovar = true
-          carregando = true
-          falha = null
-          escopo.launch {
-            Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
-            val nova = try {
-              Fontes.procurar(tipo, id, temporada, episodio, ignorarUrl = urlAtual.ifBlank { null })
-            } catch (_: Exception) {
-              null
-            }
-            if (nova != null) {
-              Guardados.guardarFonte(ctx, nova)
-              urlAtual = nova.url
-              refererAtual = nova.referer
-              refererRef.set(nova.referer)
-              tentativa++
-            } else {
-              carregando = false
-              abertura = false
-              voltarPorIndisponivel()
-            }
-          }
-          return
-        }
-        carregando = false
-        abertura = false
-        voltarPorIndisponivel()
+        tentarReservaOuRenovar("O servidor oscilou durante a reprodução.")
       }
     }
     player.addListener(ouvinte)
@@ -649,6 +1317,23 @@ private fun Palco(
       salvarProgressoAtual()
       player.removeListener(ouvinte)
       player.release()
+    }
+  }
+
+  // Watchdog de travamento em buffering: se ficar preso >12s sem avancar, troca automaticamente para espelho estavel.
+  LaunchedEffect(carregando, abertura, falha, trocandoServidor, urlAtual) {
+    if (!carregando || abertura || falha != null || trocandoServidor || id <= 0) return@LaunchedEffect
+    val posAntes = player.currentPosition.coerceAtLeast(0L)
+    delay(12_000L)
+    val aindaPreso = carregando &&
+      !abertura &&
+      falha == null &&
+      !trocandoServidor &&
+      player.playWhenReady &&
+      player.playbackState == Player.STATE_BUFFERING &&
+      abs(player.currentPosition.coerceAtLeast(0L) - posAntes) < 500L
+    if (aindaPreso) {
+      tentarReservaOuRenovar("O servidor ficou lento demais. Tente novamente.")
     }
   }
 
@@ -664,15 +1349,14 @@ private fun Palco(
           salvarProgressoAtual(posAtual)
         }
         val pertoAgora = durAtual > 0L &&
-          (durAtual - posAtual) <= 300_000L &&
-          (durAtual > 300_000L || posAtual >= (durAtual * 0.70f).toLong())
+          (durAtual - posAtual) <= 180_000L &&
+          (durAtual > 180_000L || posAtual >= (durAtual * 0.70f).toLong())
         if (pertoAgora != pertoDeAcabarEstado) {
           pertoDeAcabarEstado = pertoAgora
         }
-        // So atualiza barra/tempo na Compose quando os controles estao visiveis (evita recomposicao constante durante o filme).
+        if (durAtual > 0L) quanto = durAtual
         if (!quieto) {
           onde = posAtual
-          quanto = durAtual
           guardado = player.bufferedPosition.coerceAtLeast(0L)
         }
       } else if (alvoRetomada > 0L && !quieto) {
@@ -682,14 +1366,18 @@ private fun Palco(
     }
   }
 
-  LaunchedEffect(ultimoToque, tocando) {
+  LaunchedEffect(ultimoToque, tocando, painelAudioLegendasAberto, painelEstiloLegendaAberto, modoAvancoTvAtivo) {
+    if (painelAudioLegendasAberto || painelEstiloLegendaAberto || modoAvancoTvAtivo) {
+      quieto = false
+      return@LaunchedEffect
+    }
     if (ultimoToque == 0L && tocando) {
       quieto = true
       return@LaunchedEffect
     }
     quieto = false
     if (!tocando) return@LaunchedEffect
-    delay(4000)
+    delay(4500)
     quieto = true
   }
 
@@ -720,67 +1408,486 @@ private fun Palco(
   }
 
   fun correr(ms: Long) {
+    if (aoVivo) {
+      acordar()
+      return
+    }
     acordar()
     val base = if (videoPronto && !seekInicialPendente) player.currentPosition else onde
     val alvo = (base + ms).coerceIn(0L, if (quanto > 0) quanto else Long.MAX_VALUE)
     seekInicialPendente = false
     alvoRetomada = alvo
+    ultimoSeekAtMs = System.currentTimeMillis()
     player.seekTo(alvo)
     onde = alvo
     if (jaComecouReproduzir) salvarProgressoAtual(alvo)
     avisoPulo = if (ms > 0) "+${ms / 1000}s" else "${ms / 1000}s"
   }
 
-  val tituloExibido = if (tipo.ehSerie) "$titulo · T$temporada E$episodio" else titulo
+  fun reiniciarDoInicio() {
+    if (aoVivo) {
+      acordar()
+      tentativa++
+      return
+    }
+    modoAvancoTvAtivo = false
+    acordar()
+    seekInicialPendente = false
+    alvoRetomada = 0L
+    ultimoSeekAtMs = System.currentTimeMillis()
+    player.seekTo(0L)
+    onde = 0L
+    if (jaComecouReproduzir) salvarProgressoAtual(0L)
+    player.play()
+  }
+
+  fun iniciarOuMoverScrub(deltaMs: Long) {
+    if (aoVivo) {
+      acordar()
+      return
+    }
+    acordar()
+    val limiteMax = quanto.takeIf { it > 0L } ?: Long.MAX_VALUE
+    if (!modoAvancoTvAtivo) {
+      tocavaAntesScrub = player.isPlaying || player.playWhenReady
+      if (player.isPlaying) player.pause()
+      val base = if (videoPronto && !seekInicialPendente) player.currentPosition.coerceAtLeast(0L) else onde
+      val blocoBase = (base / 10_000L) * 10_000L
+      val inicial = if (deltaMs > 0L) {
+        (blocoBase + 10_000L).coerceIn(0L, limiteMax)
+      } else {
+        (if (base - blocoBase >= 2_500L) blocoBase else (blocoBase - 10_000L)).coerceIn(0L, limiteMax)
+      }
+      posicaoScrubMs = inicial
+      modoAvancoTvAtivo = true
+    } else {
+      posicaoScrubMs = (posicaoScrubMs + deltaMs).coerceIn(0L, limiteMax)
+    }
+    ultimoPassoScrubAt = System.currentTimeMillis()
+  }
+
+  fun confirmarScrubTv() {
+    if (!modoAvancoTvAtivo) return
+    val alvo = posicaoScrubMs.coerceIn(0L, quanto.takeIf { it > 0L } ?: Long.MAX_VALUE)
+    modoAvancoTvAtivo = false
+    seekInicialPendente = false
+    alvoRetomada = alvo
+    onde = alvo
+    ultimoSeekAtMs = System.currentTimeMillis()
+    player.seekTo(alvo)
+    if (jaComecouReproduzir) salvarProgressoAtual(alvo)
+    player.play()
+    acordar()
+  }
+
+  fun cancelarScrubTv() {
+    if (!modoAvancoTvAtivo) return
+    modoAvancoTvAtivo = false
+    if (tocavaAntesScrub) player.play()
+    acordar()
+  }
+
+  // Confirma automaticamente 2.2s apos a ultima passada no controle remoto caso o usuario nao aperte OK.
+  LaunchedEffect(modoAvancoTvAtivo, ultimoPassoScrubAt) {
+    if (!modoAvancoTvAtivo) return@LaunchedEffect
+    delay(2200)
+    if (modoAvancoTvAtivo) {
+      confirmarScrubTv()
+    }
+  }
+
+  val temProximoNaTemporada = tipo.ehSerie && (totalEpisodios <= 0 || episodio < totalEpisodios)
+  val temProximoEpisodio = temProximoNaTemporada || (tipo.ehSerie && temProximaTemporada)
+  val rotuloProximoEpisodio = when {
+    !tipo.ehSerie -> null
+    totalEpisodios > 0 -> {
+      val faltam = totalEpisodios - episodio
+      when {
+        faltam <= 0 -> if (temProximaTemporada) "Temporada ${temporada + 1}: E1 ▸" else null
+        faltam == 1 -> "Último episódio ▸"
+        faltam == 2 -> "Faltam 2 episódios ▸"
+        else -> "Próximo episódio ${episodio + 1} ▸"
+      }
+    }
+    else -> "Próximo episódio ${episodio + 1} ▸"
+  }
+  val pertoDeAcabar = temProximoEpisodio && pertoDeAcabarEstado
+  val mostrarBotaoProximo =
+    pertoDeAcabar &&
+      rotuloProximoEpisodio != null &&
+      !abertura &&
+      falha == null &&
+      !painelAudioLegendasAberto &&
+      !painelEstiloLegendaAberto
+
+  fun irParaProximoEpisodio(automatico: Boolean = false) {
+    if (procurandoProximo || !temProximoEpisodio) return
+    if (!automatico) acordar()
+    val dur = player.duration.takeIf { it > 0L } ?: quanto
+    if (automatico && dur > 0L) {
+      salvarProgressoAtual(dur)
+    } else {
+      salvarProgressoAtual()
+    }
+    procurandoProximo = true
+    escopo.launch {
+      val proximaTemp = if (totalEpisodios > 0 && episodio >= totalEpisodios && temProximaTemporada) {
+        temporada + 1
+      } else {
+        temporada
+      }
+      val proximoEp = if (proximaTemp != temporada) 1 else episodio + 1
+      val achada = try {
+        Fontes.procurar(tipo, id, proximaTemp, proximoEp)
+      } catch (_: Exception) {
+        null
+      }
+      procurandoProximo = false
+      if (achada == null) {
+        android.widget.Toast.makeText(
+          ctx,
+          if (proximaTemp != temporada) {
+            "Não achei T$proximaTemp E$proximoEp."
+          } else {
+            "Não achei o episódio $proximoEp."
+          },
+          android.widget.Toast.LENGTH_SHORT
+        ).show()
+        if (automatico) aoSair()
+      } else {
+        Guardados.guardarFonte(ctx, achada)
+        PlayerActivity.abrir(
+          ctx = ctx,
+          url = achada.url,
+          referer = achada.referer,
+          titulo = titulo,
+          cartaz = cartaz,
+          tipo = tipo,
+          id = id,
+          temporada = proximaTemp,
+          episodio = proximoEp,
+          posicao = Guardados.posicaoDe(ctx, tipo, id, proximaTemp, proximoEp),
+          fundo = fundo
+        )
+        aoSair()
+      }
+    }
+  }
+
+  LaunchedEffect(autoAvancarAoFinal) {
+    if (!autoAvancarAoFinal) return@LaunchedEffect
+    if (temProximoEpisodio) {
+      irParaProximoEpisodio(automatico = true)
+    } else {
+      aoSair()
+    }
+  }
+
+  // Lista unificada de opcoes de audio (faixas embutidas multi-audio + streams/masters com outros idiomas).
+  val opcoesAudio = remember(fontesDisponiveis, faixasAudioEmbutidas, idiomaAtual) {
+    val saida = ArrayList<OpcaoAudioPlayer>()
+    if (faixasAudioEmbutidas.size > 1) {
+      val vistos = HashSet<String>()
+      faixasAudioEmbutidas
+        .sortedBy { if (it.idiomaNormalizado.startsWith("pt")) 0 else 1 }
+        .forEach { op ->
+          if (vistos.add(op.idiomaNormalizado)) {
+            saida.add(op)
+          }
+        }
+    } else {
+      val porIdioma = LinkedHashMap<String, Pair<Fonte, String?>>()
+      for (f in fontesDisponiveis) {
+        if (f.idiomasEmbutidos.size > 1) {
+          for (embLang in f.idiomasEmbutidos) {
+            val norm = normalizarCodigoIdioma(embLang)
+            if (!porIdioma.containsKey(norm)) {
+              porIdioma[norm] = f to norm
+            }
+          }
+        } else {
+          val norm = normalizarCodigoIdioma(f.idioma)
+          if (!porIdioma.containsKey(norm)) {
+            porIdioma[norm] = f to null
+          }
+        }
+      }
+      if (porIdioma.isEmpty()) {
+        val norm = normalizarCodigoIdioma(idiomaAtual)
+        saida.add(
+          OpcaoAudioPlayer(
+            chave = "srv_$norm",
+            rotulo = Fonte.rotuloDeIdioma(norm),
+            idiomaNormalizado = norm
+          )
+        )
+      } else {
+        porIdioma.entries
+          .sortedBy { if (it.key.startsWith("pt")) 0 else 1 }
+          .forEach { (norm, par) ->
+            saida.add(
+              OpcaoAudioPlayer(
+                chave = "srv_$norm",
+                rotulo = Fonte.rotuloDeIdioma(norm),
+                idiomaNormalizado = norm,
+                fonte = par.first,
+                idiomaAlvoEmbutido = par.second
+              )
+            )
+          }
+      }
+    }
+    saida
+  }
+
+  val temSegundoAudio = opcoesAudio.size > 1
+  val opcaoAudioPrincipal = opcoesAudio.firstOrNull()
+  val opcaoAudioSecundaria = opcoesAudio.getOrNull(1)
+
+  // Intercepta D-pad a nivel de Activity caso InputMode.Touch tenha removido o foco.
+  DisposableEffect(Unit) {
+    onDispose { aoRegistrarInterceptorDpad(null) }
+  }
+
+  LaunchedEffect(
+    quieto,
+    pertoDeAcabar,
+    abertura,
+    falha,
+    painelAudioLegendasAberto,
+    painelEstiloLegendaAberto,
+    rotuloProximoEpisodio
+  ) {
+    aoRegistrarInterceptorDpad {
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      if (abertura) return@aoRegistrarInterceptorDpad false
+      when {
+        falha != null && !falhaTemFoco -> {
+          runCatching { focoTentarNovamente.requestFocus() }
+          true
+        }
+        painelEstiloLegendaAberto && !painelEstiloTemFoco -> {
+          recuperarFocoPainelEstilo?.invoke()
+          true
+        }
+        painelAudioLegendasAberto && !painelAudioTemFoco -> {
+          recuperarFocoPainelAudio?.invoke()
+          true
+        }
+        !painelAudioLegendasAberto && !painelEstiloLegendaAberto && !quieto && !controleTemFoco -> {
+          runCatching { focoPlayPause.requestFocus() }
+          true
+        }
+        quieto && !ocultoTemFoco && !proximoFocado -> {
+          val alvo = if (pertoDeAcabar && rotuloProximoEpisodio != null) focoProximo else focoOculto
+          runCatching { alvo.requestFocus() }
+          false
+        }
+        else -> false
+      }
+    }
+  }
+
+  // Gerencia foco do D-pad: nunca permite foco perdido na TV Box.
+  LaunchedEffect(
+    quieto,
+    pertoDeAcabar,
+    abertura,
+    falha,
+    rotuloProximoEpisodio,
+    painelAudioLegendasAberto,
+    painelEstiloLegendaAberto
+  ) {
+    if (abertura) return@LaunchedEffect
+    if (falha != null) {
+      if (ehTv) {
+        runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+        delay(40)
+        runCatching { focoTentarNovamente.requestFocus() }
+      }
+      return@LaunchedEffect
+    }
+    if (painelAudioLegendasAberto || painelEstiloLegendaAberto) return@LaunchedEffect
+
+    if (pertoDeAcabar && rotuloProximoEpisodio != null && quieto) {
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      repeat(8) {
+        if (!proximoFocado) {
+          runCatching { focoProximo.requestFocus() }
+          delay(40)
+        }
+      }
+    } else if (quieto) {
+      if (ehTv || inputMode.inputMode != InputMode.Touch) {
+        runCatching { focoOculto.requestFocus() }
+      }
+    } else if ((ehTv || inputMode.inputMode != InputMode.Touch) && !controleTemFoco) {
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      delay(40)
+      runCatching { focoPlayPause.requestFocus() }
+    }
+  }
 
   BoxWithConstraints(
     Modifier
       .fillMaxSize()
       .background(Color.Black)
-      .focusable()
+      .onPreviewKeyEvent { evento ->
+        if (evento.type == KeyEventType.KeyDown) {
+          if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+          if (!quieto) ultimoToque = System.currentTimeMillis()
+          if (modoTvPlayer && modoAvancoTvAtivo && !painelAudioLegendasAberto && !painelEstiloLegendaAberto) {
+            when (evento.key) {
+              Key.DirectionLeft, Key.MediaRewind -> {
+                iniciarOuMoverScrub(-10_000L); return@onPreviewKeyEvent true
+              }
+              Key.DirectionRight, Key.MediaFastForward -> {
+                iniciarOuMoverScrub(10_000L); return@onPreviewKeyEvent true
+              }
+              Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.ButtonA, Key.Spacebar, Key.MediaPlayPause -> {
+                confirmarScrubTv(); return@onPreviewKeyEvent true
+              }
+              Key.DirectionUp, Key.DirectionDown -> {
+                confirmarScrubTv(); return@onPreviewKeyEvent true
+              }
+              else -> Unit
+            }
+          }
+          val ehSetaOuOk = evento.key == Key.DirectionUp ||
+            evento.key == Key.DirectionDown ||
+            evento.key == Key.DirectionLeft ||
+            evento.key == Key.DirectionRight ||
+            evento.key == Key.DirectionCenter ||
+            evento.key == Key.Enter ||
+            evento.key == Key.NumPadEnter ||
+            evento.key == Key.ButtonA
+          if (!quieto &&
+            !painelAudioLegendasAberto &&
+            !painelEstiloLegendaAberto &&
+            !controleTemFoco &&
+            ehSetaOuOk
+          ) {
+            runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+            runCatching { focoPlayPause.requestFocus() }
+            return@onPreviewKeyEvent true
+          }
+        }
+        false
+      }
       .onKeyEvent { evento ->
         if (evento.type != KeyEventType.KeyDown) return@onKeyEvent false
+        if (painelAudioLegendasAberto || painelEstiloLegendaAberto) return@onKeyEvent false
+        val semControleFocado = quieto || !controleTemFoco
         when (evento.key) {
-          Key.DirectionCenter, Key.Enter, Key.Spacebar, Key.MediaPlayPause -> {
-            virarPlay(); true
+          Key.Spacebar, Key.MediaPlayPause -> {
+            if (modoAvancoTvAtivo) confirmarScrubTv() else virarPlay()
+            true
           }
-          Key.DirectionLeft, Key.MediaRewind -> {
-            correr(-10_000); true
+          Key.MediaRewind -> {
+            if (modoTvPlayer) iniciarOuMoverScrub(-10_000L) else correr(-10_000)
+            true
           }
-          Key.DirectionRight, Key.MediaFastForward -> {
-            correr(10_000); true
+          Key.MediaFastForward -> {
+            if (modoTvPlayer) iniciarOuMoverScrub(10_000L) else correr(10_000)
+            true
+          }
+          Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.ButtonA -> {
+            if (modoAvancoTvAtivo) {
+              confirmarScrubTv(); true
+            } else if ((proximoFocado && mostrarBotaoProximo) || (quieto && pertoDeAcabar && rotuloProximoEpisodio != null)) {
+              irParaProximoEpisodio(); true
+            } else if (semControleFocado) {
+              virarPlay()
+              escopo.launch {
+                runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+                delay(40)
+                if (!controleTemFoco && !quieto) {
+                  runCatching { focoPlayPause.requestFocus() }
+                }
+              }
+              true
+            } else {
+              false
+            }
+          }
+          Key.DirectionLeft -> {
+            if (modoTvPlayer && (semControleFocado || trilhoTemFoco)) {
+              iniciarOuMoverScrub(-10_000L); true
+            } else if (semControleFocado) {
+              correr(-10_000); true
+            } else {
+              false
+            }
+          }
+          Key.DirectionRight -> {
+            if (modoTvPlayer && (semControleFocado || trilhoTemFoco)) {
+              iniciarOuMoverScrub(10_000L); true
+            } else if (semControleFocado) {
+              correr(10_000); true
+            } else {
+              false
+            }
           }
           Key.DirectionUp, Key.DirectionDown -> {
-            acordar(); true
+            if (semControleFocado) {
+              acordar()
+              escopo.launch {
+                runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+                delay(40)
+                val alvo = if (pertoDeAcabar && rotuloProximoEpisodio != null) {
+                  focoProximo
+                } else {
+                  focoPlayPause
+                }
+                runCatching { alvo.requestFocus() }
+              }
+              true
+            } else {
+              false
+            }
           }
           else -> false
         }
       }
-      .clickable(
-        interactionSource = remember { MutableInteractionSource() },
-        indication = null
-      ) {
-        if (quieto) acordar() else quieto = true
+      .pointerInput(Unit) {
+        detectTapGestures {
+          if (painelAudioLegendasAberto) {
+            acordar()
+            painelAudioLegendasAberto = false
+          } else if (painelEstiloLegendaAberto) {
+            acordar()
+            painelEstiloLegendaAberto = false
+          } else if (quieto) {
+            acordar()
+          } else {
+            quieto = true
+          }
+        }
       }
   ) {
     val compacto = maxHeight < 460.dp || maxWidth < 740.dp
 
-    // Video com PlayerView respeitando proporcao original.
-    AndroidView(
-      factory = { c ->
-        PlayerView(c).apply {
-          useController = false
-          setKeepContentOnPlayerReset(true)
-          setShutterBackgroundColor(android.graphics.Color.BLACK)
-          resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-          this.player = player
+    // Ancora invisivel de foco usada APENAS quando os controles estao ocultos.
+    Box(
+      Modifier
+        .size(1.dp)
+        .focusRequester(focoOculto)
+        .onFocusChanged { ocultoTemFoco = it.isFocused }
+        .focusProperties {
+          canFocus = quieto &&
+            !painelAudioLegendasAberto &&
+            !painelEstiloLegendaAberto &&
+            falha == null
         }
-      },
-      modifier = Modifier.fillMaxSize()
+        .focusable()
     )
 
-    // Vinheta estilo Netflix: aparece "MovFlix", recolhe o nome deixando o "M"
-    // centralizado e faz o zoom com feixes de luz revelando o filme.
+    // Video isolado em composable proprio para evitar re-layout durante atualizacoes do HUD.
+    SuperficieVideoPlayer(
+      player = player,
+      prefsLegenda = prefsLegenda
+    )
+
     if (abertura) {
       AberturaMovFlix(
         videoPronto = videoPronto,
@@ -795,13 +1902,12 @@ private fun Palco(
       )
     }
 
-    if (carregando && !abertura && falha == null) {
+    if ((carregando || procurandoProximo || carregandoLegendas) && !abertura && falha == null) {
       Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Rodinha(tamanho = 50)
       }
     }
 
-    // Feedback rapido ao avancar/voltar 10s no controle.
     if (avisoPulo != null && !abertura && falha == null) {
       Box(
         Modifier
@@ -821,7 +1927,10 @@ private fun Palco(
 
     if (falha != null) {
       Box(
-        Modifier.fillMaxSize().background(Color(0xEE0B1222)),
+        Modifier
+          .fillMaxSize()
+          .background(Color(0xEE0B1222))
+          .onFocusChanged { falhaTemFoco = it.hasFocus },
         contentAlignment = Alignment.Center
       ) {
         Column(
@@ -829,7 +1938,7 @@ private fun Palco(
           horizontalAlignment = Alignment.CenterHorizontally
         ) {
           Text(
-            "O filme não abriu",
+            "O vídeo oscilou",
             color = Cor.text,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold
@@ -840,15 +1949,20 @@ private fun Palco(
           Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             com.filmemeu.app.ui.Botao(
               "Tentar novamente",
+              modifier = Modifier
+                .focusRequester(focoTentarNovamente)
+                .testTag("player_retry_button"),
               jeito = com.filmemeu.app.ui.Jeito.PRIMARIO
             ) {
               tentouRenovar = false
+              errosSeguidos = 0
               falha = null
               carregando = true
               tentativa++
             }
             com.filmemeu.app.ui.Botao(
               "Voltar",
+              modifier = Modifier.testTag("player_error_back_button"),
               jeito = com.filmemeu.app.ui.Jeito.FANTASMA
             ) {
               aoSair()
@@ -858,7 +1972,6 @@ private fun Palco(
       }
     }
 
-    // Classificacao indicativa estilo Netflix no canto superior esquerdo por alguns segundos.
     val infoClassificacao = classificacao
     AnimatedVisibility(
       visible = mostrarClassificacao && infoClassificacao != null && !abertura && falha == null,
@@ -886,240 +1999,1033 @@ private fun Palco(
       }
     }
 
-    val temProximoEpisodio = tipo.ehSerie && (totalEpisodios <= 0 || episodio < totalEpisodios)
-    val rotuloProximoEpisodio = when {
-      totalEpisodios > 0 -> {
-        val faltam = totalEpisodios - episodio
-        when {
-          faltam <= 0 -> null
-          faltam == 1 -> "Último episódio ▸"
-          faltam == 2 -> "Faltam 2 episódios ▸"
-          else -> "Próximo episódio ${episodio + 1} ▸"
-        }
-      }
-      else -> "Próximo episódio ${episodio + 1} ▸"
-    }
+    val controlesVisiveis =
+      (!quieto || modoAvancoTvAtivo) && !abertura && falha == null && !painelAudioLegendasAberto && !painelEstiloLegendaAberto
 
-    val pertoDeAcabar = temProximoEpisodio && pertoDeAcabarEstado
-
-    fun irParaProximoEpisodio() {
-      if (procurandoProximo || !temProximoEpisodio) return
-      acordar()
-      salvarProgressoAtual()
-      procurandoProximo = true
-      escopo.launch {
-        val proximo = episodio + 1
-        val achada = try {
-          Fontes.procurar(tipo, id, temporada, proximo)
-        } catch (_: Exception) {
-          null
-        }
-        procurandoProximo = false
-        if (achada == null) {
-          android.widget.Toast.makeText(
-            ctx,
-            "Não achei o episódio $proximo.",
-            android.widget.Toast.LENGTH_SHORT
-          ).show()
-        } else {
-          Guardados.guardarFonte(ctx, achada)
-          PlayerActivity.abrir(
-            ctx = ctx,
-            url = achada.url,
-            referer = achada.referer,
-            titulo = titulo,
-            cartaz = cartaz,
-            tipo = tipo,
-            id = id,
-            temporada = temporada,
-            episodio = proximo,
-            posicao = Guardados.posicaoDe(ctx, tipo, id, temporada, proximo),
-            fundo = fundo
-          )
-          aoSair()
-        }
-      }
-    }
-
-    // Botao discreto de voltar no canto superior esquerdo (some junto com os controles).
-    AnimatedVisibility(
-      visible = !quieto && !abertura && falha == null,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      modifier = Modifier
-        .align(Alignment.TopStart)
-        .windowInsetsPadding(WindowInsets.safeDrawing)
-        .padding(horizontal = if (compacto) 12.dp else 18.dp, vertical = if (compacto) 10.dp else 14.dp),
-      label = "voltar_topo"
+    // Controles principais: na TV Box seguem o visual simples Netflix (topo: Voltar/Reiniciar/OPÇÕES + título à direita; base: barra + faixa de miniaturas ao avançar/voltar).
+    Box(
+      Modifier
+        .fillMaxSize()
+        .focusProperties { canFocus = controlesVisiveis || (mostrarBotaoProximo && quieto) }
+        .onFocusChanged { controleTemFoco = it.hasFocus }
     ) {
-      BotaoVoltarPlayer { aoSair() }
-    }
-
-    // Faltando 5 minutos ou menos para acabar (se houver proximo episodio), mostra aviso/atalho no canto inferior direito.
-    AnimatedVisibility(
-      visible = pertoDeAcabar && rotuloProximoEpisodio != null && !abertura && falha == null,
-      enter = fadeIn(animationSpec = tween(durationMillis = 300)),
-      exit = fadeOut(animationSpec = tween(durationMillis = 300)),
-      modifier = Modifier
-        .align(Alignment.BottomEnd)
-        .windowInsetsPadding(WindowInsets.safeDrawing)
-        .padding(
-          end = if (compacto) 16.dp else 24.dp,
-          bottom = if (!quieto) {
-            if (compacto) 72.dp else 92.dp
-          } else {
-            if (compacto) 16.dp else 24.dp
-          }
-        ),
-      label = "proximo_episodio_flutuante"
-    ) {
-      if (rotuloProximoEpisodio != null) {
-        BotaoProximoEpisodio(
-          rotulo = rotuloProximoEpisodio,
-          carregando = procurandoProximo,
-          compacto = compacto,
-          focavel = !quieto
+      if (modoTvPlayer) {
+        AnimatedVisibility(
+          visible = controlesVisiveis,
+          enter = fadeIn(),
+          exit = fadeOut(),
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = if (compacto) 18.dp else 28.dp, vertical = if (compacto) 14.dp else 20.dp),
+          label = "topo_tv_simples"
         ) {
-          irParaProximoEpisodio()
+          Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+          ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+              ) {
+                BotaoIconeTopoTv(
+                  icone = Icons.AutoMirrored.Rounded.ArrowBack,
+                  descricao = "Voltar",
+                  tag = "player_back_button",
+                  modifier = Modifier
+                    .focusRequester(focoVoltar)
+                    .focusProperties {
+                      up = focoVoltar
+                      left = focoVoltar
+                      right = if (aoVivo) focoVoltar else focoReiniciar
+                      down = focoOpcoes
+                    }
+                ) { fecharComSeguranca() }
+
+                if (!aoVivo) {
+                  BotaoIconeTopoTv(
+                    icone = Icons.Rounded.Replay,
+                    descricao = "Reiniciar do início",
+                    tag = "player_restart_button",
+                    modifier = Modifier
+                      .focusRequester(focoReiniciar)
+                      .focusProperties {
+                        up = focoReiniciar
+                        left = focoVoltar
+                        right = focoReiniciar
+                        down = focoOpcoes
+                      }
+                  ) { reiniciarDoInicio() }
+                }
+              }
+
+              BotaoOpcoesTv(
+                tag = "player_options_button",
+                modifier = Modifier
+                  .focusRequester(focoOpcoes)
+                  .focusProperties {
+                    up = focoVoltar
+                    left = focoOpcoes
+                    right = if (mostrarBotaoProximo) focoProximo else focoOpcoes
+                    down = focoPlayPause
+                  }
+              ) {
+                modoAvancoTvAtivo = false
+                acordar()
+                ultimoPainelOverlay = focoOpcoes
+                painelAudioLegendasAberto = true
+              }
+            }
+
+            val tituloTopo = if (tipo.ehSerie) "$titulo · T$temporada:E$episodio" else titulo
+            Text(
+              text = tituloTopo,
+              style = TextStyle(
+                color = Color.White,
+                fontSize = if (compacto) 16.sp else 19.sp,
+                fontWeight = FontWeight.Bold,
+                shadow = Shadow(color = Color(0xCC000000), offset = Offset(0f, 2f), blurRadius = 8f)
+              ),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier
+                .padding(top = 6.dp, start = 16.dp)
+                .widthIn(max = 420.dp)
+                .testTag("player_top_title")
+            )
+          }
+        }
+      } else {
+        AnimatedVisibility(
+          visible = controlesVisiveis,
+          enter = fadeIn(),
+          exit = fadeOut(),
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = if (compacto) 12.dp else 18.dp, vertical = if (compacto) 10.dp else 14.dp),
+          label = "voltar_topo"
+        ) {
+          BotaoVoltarPlayer(
+            modifier = Modifier
+              .focusRequester(focoVoltar)
+              .focusProperties {
+                up = focoVoltar
+                left = focoVoltar
+                down = focoPlayPause
+                right = if (mostrarBotaoProximo) focoProximo else focoVoltar
+              }
+          ) { fecharComSeguranca() }
         }
       }
-    }
 
-    /* ----- Overlay inferior identico ao player web ----- */
-    AnimatedVisibility(
-      visible = !quieto && !abertura && falha == null,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      modifier = Modifier.align(Alignment.BottomCenter),
-      label = "controles_web"
-    ) {
-      Column(
-        Modifier
-          .fillMaxWidth()
-          .background(
-            Brush.verticalGradient(
-              listOf(
-                Color.Transparent,
-                Color(0xB8050810),
-                Color(0xF2050810)
-              )
-            )
-          )
+      AnimatedVisibility(
+        visible = mostrarBotaoProximo && !modoAvancoTvAtivo,
+        enter = fadeIn(animationSpec = tween(durationMillis = 300)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 300)),
+        modifier = Modifier
+          .align(Alignment.BottomEnd)
           .windowInsetsPadding(WindowInsets.safeDrawing)
           .padding(
-            start = if (compacto) 14.dp else 20.dp,
-            end = if (compacto) 14.dp else 20.dp,
-            top = if (compacto) 24.dp else 36.dp,
-            bottom = if (compacto) 10.dp else 16.dp
-          )
+            end = if (compacto) 16.dp else 24.dp,
+            bottom = if (!quieto) {
+              if (compacto) 118.dp else 144.dp
+            } else {
+              if (compacto) 16.dp else 24.dp
+            }
+          ),
+        label = "proximo_episodio_flutuante"
       ) {
-        // Logo oficial do TMDB (ou nome estilizado se nao houver logo) + subtitulo do episodio, estilo Netflix.
-        Row(
+        if (rotuloProximoEpisodio != null) {
+          BotaoProximoEpisodio(
+            rotulo = rotuloProximoEpisodio,
+            carregando = procurandoProximo,
+            compacto = compacto,
+            focavel = true,
+            selecionado = quieto && pertoDeAcabar,
+            modifier = Modifier
+              .focusRequester(focoProximo)
+              .onFocusChanged { proximoFocado = it.isFocused }
+              .focusProperties {
+                if (!quieto) {
+                  up = if (modoTvPlayer) focoOpcoes else focoVoltar
+                  down = focoTrilho
+                  left = focoPlayPause
+                  right = focoProximo
+                }
+              }
+          ) {
+            irParaProximoEpisodio()
+          }
+        }
+      }
+
+      AnimatedVisibility(
+        visible = controlesVisiveis,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.align(Alignment.BottomCenter),
+        label = "controles_web"
+      ) {
+        val tempoExibido = if (modoTvPlayer && modoAvancoTvAtivo) posicaoScrubMs else onde
+        val tempoDireita = if (modoTvPlayer && quanto > 0L) {
+          tempoWeb((quanto - tempoExibido).coerceAtLeast(0L))
+        } else {
+          tempoWeb(quanto)
+        }
+
+        Column(
           Modifier
             .fillMaxWidth()
-            .padding(bottom = if (compacto) 10.dp else 14.dp),
-          verticalAlignment = Alignment.Bottom,
-          horizontalArrangement = Arrangement.SpaceBetween
+            .background(
+              Brush.verticalGradient(
+                listOf(
+                  Color.Transparent,
+                  Color(0xB8050810),
+                  Color(0xF2050810)
+                )
+              )
+            )
+            .pointerInput(Unit) {
+              detectTapGestures { acordar() }
+            }
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(
+              start = if (compacto) 14.dp else 26.dp,
+              end = if (compacto) 14.dp else 26.dp,
+              top = if (compacto) 24.dp else 36.dp,
+              bottom = if (compacto) 10.dp else 16.dp
+            )
         ) {
-          Column(Modifier.weight(1f)) {
-            Text(
-              text = "MOVFLIX",
-              color = Cor.accent,
-              fontSize = if (compacto) 11.sp else 12.5.sp,
-              fontWeight = FontWeight.ExtraBold,
-              letterSpacing = 1.1.sp,
-              modifier = Modifier.padding(bottom = if (compacto) 3.dp else 5.dp)
-            )
+          if (!modoTvPlayer) {
+            Row(
+              Modifier
+                .fillMaxWidth()
+                .padding(bottom = if (compacto) 10.dp else 14.dp),
+              verticalAlignment = Alignment.Bottom,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Column(Modifier.weight(1f)) {
+                Text(
+                  text = "MOVFLIX",
+                  color = Cor.accent,
+                  fontSize = if (compacto) 11.sp else 12.5.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  letterSpacing = 1.1.sp,
+                  modifier = Modifier.padding(bottom = if (compacto) 3.dp else 5.dp)
+                )
 
-            LogoDoTitulo(
-              titulo = titulo,
-              logoUrl = logoTituloUrl,
-              alturaMaxima = if (compacto) 48.dp else 72.dp,
-              larguraMaxima = if (compacto) 220.dp else 320.dp,
-              tamanhoFonteFallback = if (compacto) 20.sp else 28.sp,
-              maxLinhasFallback = 1,
-              sombraTexto = Shadow(
-                color = Color(0xCC000000),
-                offset = Offset(0f, 2f),
-                blurRadius = 8f
-              ),
-              modifier = Modifier.testTag("player_title_logo")
-            )
+                LogoDoTitulo(
+                  titulo = titulo,
+                  logoUrl = logoTituloUrl,
+                  alturaMaxima = if (compacto) 46.dp else 70.dp,
+                  larguraMaxima = if (compacto) 220.dp else 320.dp,
+                  tamanhoFonteFallback = if (compacto) 20.sp else 28.sp,
+                  maxLinhasFallback = 1,
+                  sombraTexto = Shadow(
+                    color = Color(0xCC000000),
+                    offset = Offset(0f, 2f),
+                    blurRadius = 8f
+                  ),
+                  modifier = Modifier.testTag("player_title_logo")
+                )
 
-            if (tipo.ehSerie) {
-              val subtituloSerie = if (!nomeEpisodio.isNullOrBlank() && nomeEpisodio != "Episódio $episodio") {
-                "T$temporada:E$episodio · $nomeEpisodio"
-              } else {
-                "Temporada $temporada · Episódio $episodio"
+                if (tipo.ehSerie) {
+                  val subtituloSerie = if (!nomeEpisodio.isNullOrBlank() && nomeEpisodio != "Episódio $episodio") {
+                    "T$temporada:E$episodio · $nomeEpisodio"
+                  } else {
+                    "Temporada $temporada · Episódio $episodio"
+                  }
+                  Spacer(Modifier.height(if (compacto) 3.dp else 5.dp))
+                  Text(
+                    text = subtituloSerie,
+                    color = Color(0xFFE2E8F0),
+                    fontSize = if (compacto) 12.sp else 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                  )
+                }
               }
-              Spacer(Modifier.height(if (compacto) 3.dp else 5.dp))
+            }
+          }
+
+          if (modoTvPlayer && modoAvancoTvAtivo) {
+            FaixaMiniaturasScrub(
+              posicaoAlvoMs = posicaoScrubMs,
+              duracaoMs = quanto,
+              urlVideo = urlAtual,
+              ehHls = ehHlsAtual,
+              referer = refererAtual,
+              fundoFallback = fundo ?: cartaz,
+              compacto = compacto,
+              extrator = extratorMiniaturas
+            )
+            Spacer(Modifier.height(6.dp))
+          }
+
+          // Barra de progresso estilo Netflix ou indicador AO VIVO para canais IPTV
+          if (aoVivo) {
+            Row(
+              Modifier
+                .fillMaxWidth()
+                .padding(vertical = if (compacto) 2.dp else 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(if (compacto) 10.dp else 14.dp)
+            ) {
+              BotaoIconePlayPausePlayer(
+                tocando = tocando,
+                compacto = compacto,
+                tag = "player_play_pause_button",
+                modifier = Modifier
+                  .focusRequester(focoPlayPause)
+                  .focusProperties {
+                    up = if (modoTvPlayer) focoOpcoes else focoVoltar
+                    left = focoPlayPause
+                    right = focoBtnOutro
+                    down = if (opcaoAudioPrincipal != null) focoBtnAudio1 else focoBtnOutro
+                  }
+              ) {
+                virarPlay()
+              }
+
+              Row(
+                Modifier
+                  .clip(RoundedCornerShape(999.dp))
+                  .background(Color(0x33EF4444))
+                  .border(1.dp, Color(0x88EF4444), RoundedCornerShape(999.dp))
+                  .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                Box(
+                  Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFEF4444))
+                )
+                Text(
+                  text = "AO VIVO",
+                  color = Color.White,
+                  fontSize = 11.5.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  letterSpacing = 0.8.sp
+                )
+              }
+
+              if (!categoriaCanal.isNullOrBlank()) {
+                Text(
+                  text = categoriaCanal,
+                  color = Color(0xFFCBD5E1),
+                  fontSize = if (compacto) 12.5.sp else 14.sp,
+                  fontWeight = FontWeight.Medium,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+            }
+          } else {
+            Row(
+              Modifier
+                .fillMaxWidth()
+                .padding(vertical = if (compacto) 2.dp else 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(if (compacto) 10.dp else 14.dp)
+            ) {
+              BotaoIconePlayPausePlayer(
+                tocando = tocando && !modoAvancoTvAtivo,
+                compacto = compacto,
+                tag = "player_play_pause_button",
+                modifier = Modifier
+                  .focusRequester(focoPlayPause)
+                  .focusProperties {
+                    up = when {
+                      mostrarBotaoProximo -> focoProximo
+                      modoTvPlayer -> focoOpcoes
+                      else -> focoVoltar
+                    }
+                    left = focoPlayPause
+                    right = focoTrilho
+                    down = if (opcaoAudioPrincipal != null) focoBtnAudio1 else focoBtnOutro
+                  }
+              ) {
+                if (modoAvancoTvAtivo) confirmarScrubTv() else virarPlay()
+              }
+
               Text(
-                text = subtituloSerie,
-                color = Color(0xFFE2E8F0),
-                fontSize = if (compacto) 12.sp else 14.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                tempoWeb(tempoExibido),
+                color = Color.White,
+                fontSize = if (compacto) 12.5.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+              )
+
+              TrilhoWeb(
+                fracao = if (quanto > 0) (tempoExibido.toFloat() / quanto).coerceIn(0f, 1f) else 0f,
+                guardada = if (quanto > 0) (guardado.toFloat() / quanto).coerceIn(0f, 1f) else 0f,
+                corProgresso = Cor.accent,
+                modifier = Modifier
+                  .weight(1f)
+                  .focusRequester(focoTrilho)
+                  .onFocusChanged { trilhoTemFoco = it.isFocused }
+                  .focusProperties {
+                    up = when {
+                      mostrarBotaoProximo -> focoProximo
+                      modoTvPlayer -> focoOpcoes
+                      else -> focoVoltar
+                    }
+                    left = focoPlayPause
+                    right = focoTrilho
+                    down = focoBtnOutro
+                  },
+                aoArrastar = { f ->
+                  acordar()
+                  if (quanto > 0) {
+                    val alvo = (quanto * f).toLong()
+                    seekInicialPendente = false
+                    alvoRetomada = alvo
+                    onde = alvo
+                    ultimoSeekAtMs = System.currentTimeMillis()
+                    player.seekTo(alvo)
+                    if (jaComecouReproduzir) salvarProgressoAtual(alvo)
+                  }
+                },
+                aoPularTecla = { deltaMs ->
+                  if (modoTvPlayer) iniciarOuMoverScrub(deltaMs) else correr(deltaMs)
+                }
+              )
+
+              Text(
+                tempoDireita,
+                color = Color.White,
+                fontSize = if (compacto) 12.5.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+              )
+            }
+          }
+
+          if (!modoTvPlayer || !modoAvancoTvAtivo) {
+            Spacer(Modifier.height(if (compacto) 8.dp else 12.dp))
+
+            // Barra inferior: idiomas de audio disponiveis + [Outro...] (audio/legendas) + [⚙] (estilo da legenda)
+            val audioPrincipalAtivo = opcaoAudioPrincipal != null &&
+              idiomasEquivalentes(idiomaAtual, opcaoAudioPrincipal.idiomaNormalizado)
+            val audioSecundarioAtivo = temSegundoAudio &&
+              opcaoAudioSecundaria != null &&
+              !audioPrincipalAtivo &&
+              idiomasEquivalentes(idiomaAtual, opcaoAudioSecundaria.idiomaNormalizado)
+            val esquerdaDoOutro = when {
+              temSegundoAudio && opcaoAudioSecundaria != null -> focoBtnAudio2
+              opcaoAudioPrincipal != null -> focoBtnAudio1
+              else -> focoBtnOutro
+            }
+
+            Row(
+              Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(if (compacto) 8.dp else 10.dp)
+            ) {
+              if (opcaoAudioPrincipal != null) {
+                PilulaNetflixPlayer(
+                  texto = opcaoAudioPrincipal.rotulo,
+                  selecionado = audioPrincipalAtivo,
+                  compacto = compacto,
+                  tag = "player_audio_primary_pill",
+                  modifier = Modifier
+                    .focusRequester(focoBtnAudio1)
+                    .focusProperties {
+                      up = focoPlayPause
+                      down = focoBtnAudio1
+                      left = focoBtnAudio1
+                      right = if (temSegundoAudio) focoBtnAudio2 else focoBtnOutro
+                    }
+                ) {
+                  acordar()
+                  selecionarAudio(opcaoAudioPrincipal)
+                }
+              }
+
+              if (temSegundoAudio && opcaoAudioSecundaria != null) {
+                PilulaNetflixPlayer(
+                  texto = opcaoAudioSecundaria.rotulo,
+                  selecionado = audioSecundarioAtivo,
+                  compacto = compacto,
+                  tag = "player_audio_secondary_pill",
+                  modifier = Modifier
+                    .focusRequester(focoBtnAudio2)
+                    .focusProperties {
+                      up = focoPlayPause
+                      down = focoBtnAudio2
+                      left = focoBtnAudio1
+                      right = focoBtnOutro
+                    }
+                ) {
+                  acordar()
+                  selecionarAudio(opcaoAudioSecundaria)
+                }
+              }
+
+              PilulaNetflixPlayer(
+                texto = "Outro...",
+                selecionado = false,
+                icone = if (legendaAtivaId != null) Icons.Rounded.ClosedCaption else null,
+                compacto = compacto,
+                tag = "player_audio_subtitles_more_pill",
+                modifier = Modifier
+                  .focusRequester(focoBtnOutro)
+                  .focusProperties {
+                    up = focoTrilho
+                    down = focoBtnOutro
+                    left = esquerdaDoOutro
+                    right = focoBtnEstilo
+                  }
+              ) {
+                acordar()
+                ultimoPainelOverlay = focoBtnOutro
+                painelAudioLegendasAberto = true
+              }
+
+              BotaoRedondoEngrenagem(
+                compacto = compacto,
+                tag = "player_subtitle_style_button",
+                modifier = Modifier
+                  .focusRequester(focoBtnEstilo)
+                  .focusProperties {
+                    up = focoTrilho
+                    down = focoBtnEstilo
+                    left = focoBtnOutro
+                    right = focoBtnEstilo
+                  }
+              ) {
+                acordar()
+                ultimoPainelOverlay = focoBtnEstilo
+                painelEstiloLegendaAberto = true
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Modal "Outro..." -> Qualidade ABR, Servidores, Audio e Legendas completas
+    if (painelAudioLegendasAberto && !abertura && falha == null) {
+      val servidoresDisponiveis = remember(fontesDisponiveis) {
+        fontesDisponiveis.distinctBy { it.url }
+      }
+      PainelAudioELegendas(
+        compacto = compacto,
+        qualidadesVideo = qualidadesDisponiveis,
+        qualidadeSelecionadaId = qualidadeSelecionadaId,
+        qualidadeAtual = qualidade,
+        servidoresDisponiveis = servidoresDisponiveis,
+        urlAtualServidor = urlAtual,
+        opcoesAudio = opcoesAudio,
+        idiomaAudioAtivo = idiomaAtual,
+        legendas = legendasDisponiveis,
+        faixasLegendaEmbutidas = faixasLegendaEmbutidas,
+        legendaAtivaId = legendaAtivaId,
+        carregandoLegendas = carregandoLegendas,
+        aoMudarFoco = { painelAudioTemFoco = it },
+        aoRegistrarRecuperarFoco = { recuperarFocoPainelAudio = it },
+        aoSelecionarQualidade = { op ->
+          qualidadeSelecionadaId = op.id
+          AbrConfig.aplicarQualidadeVideo(selecaoDeFaixas, op, poucaRam)
+        },
+        aoSelecionarServidor = { fonte ->
+          selecionarServidor(fonte)
+        },
+        aoSelecionarAudio = { op ->
+          selecionarAudio(op)
+        },
+        aoSelecionarLegenda = { novaId ->
+          atualizarMediaComLegendaLocal(novaId)
+        },
+        aoFechar = {
+          acordar()
+          painelAudioLegendasAberto = false
+          escopo.launch {
+            runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+            delay(40)
+            runCatching { (ultimoPainelOverlay ?: focoBtnOutro).requestFocus() }
+          }
+        }
+      )
+    }
+
+    // Overlay estilo Foto 2 Netflix: Tamanho (pequeno/medio/grande) e Estilo (sombra / branco com preto / amarelo com preto / preto com branco)
+    if (painelEstiloLegendaAberto && !abertura && falha == null) {
+      PainelEstiloLegendaNetflix(
+        compacto = compacto,
+        prefs = prefsLegenda,
+        aoMudarFoco = { painelEstiloTemFoco = it },
+        aoRegistrarRecuperarFoco = { recuperarFocoPainelEstilo = it },
+        aoMudarTamanho = { novoTamanho ->
+          val atualizado = prefsLegenda.copy(tamanho = novoTamanho)
+          prefsLegenda = atualizado
+          Legendas.salvarPreferencias(ctx, atualizado)
+        },
+        aoMudarEstilo = { novoEstilo ->
+          val atualizado = prefsLegenda.copy(estilo = novoEstilo)
+          prefsLegenda = atualizado
+          Legendas.salvarPreferencias(ctx, atualizado)
+        },
+        aoFechar = {
+          acordar()
+          painelEstiloLegendaAberto = false
+          escopo.launch {
+            runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+            delay(40)
+            runCatching { (ultimoPainelOverlay ?: focoBtnEstilo).requestFocus() }
+          }
+        }
+      )
+    }
+  }
+}
+
+/**
+ * Garante disparo unico para botoes do player no D-pad (OK/Enter/A) e ponteiro/toque:
+ * consome tanto o KeyDown quanto o KeyUp no botao focado para evitar duplo-disparo
+ * ou vazamento de KeyUp para overlays/controles que acabaram de abrir ou fechar.
+ */
+@Composable
+private fun Modifier.acaoBotaoPlayer(
+  fonte: MutableInteractionSource,
+  habilitado: Boolean = true,
+  aoTocar: () -> Unit
+): Modifier {
+  val acaoAtual by rememberUpdatedState(aoTocar)
+  var okPressionado by remember { mutableStateOf(false) }
+  DisposableEffect(Unit) {
+    onDispose { okPressionado = false }
+  }
+  return this
+    .onPreviewKeyEvent { ev ->
+      val ehOk = ev.key == Key.DirectionCenter ||
+        ev.key == Key.Enter ||
+        ev.key == Key.NumPadEnter ||
+        ev.key == Key.ButtonA ||
+        ev.key == Key.Spacebar
+      if (!ehOk || !habilitado) return@onPreviewKeyEvent false
+      when (ev.type) {
+        KeyEventType.KeyDown -> {
+          if (ev.nativeKeyEvent.repeatCount == 0) {
+            okPressionado = true
+          }
+          true
+        }
+        KeyEventType.KeyUp -> {
+          if (okPressionado) {
+            okPressionado = false
+            acaoAtual()
+          }
+          true
+        }
+        else -> true
+      }
+    }
+    .clickable(enabled = habilitado, interactionSource = fonte, indication = null) {
+      acaoAtual()
+    }
+}
+
+@Composable
+private fun PilulaNetflixPlayer(
+  texto: String,
+  selecionado: Boolean,
+  icone: ImageVector? = null,
+  compacto: Boolean,
+  tag: String,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val emFoco = focado || hovered
+
+  val fundo = when {
+    selecionado -> Color(0xFFF8FAFC)
+    emFoco -> Color(0xCC475569)
+    else -> Color(0x99334155)
+  }
+  val corTexto = if (selecionado) Color(0xFF0F172A) else Color.White
+  val bordaCor = when {
+    emFoco && selecionado -> Cor.accent
+    emFoco -> Color.White
+    selecionado -> Color.White
+    else -> Color(0x33FFFFFF)
+  }
+
+  Row(
+    modifier
+      .testTag(tag)
+      .heightIn(min = if (compacto) 38.dp else 44.dp)
+      .clip(RoundedCornerShape(50))
+      .background(fundo)
+      .border(if (emFoco) 3.dp else 1.dp, bordaCor, RoundedCornerShape(50))
+      .hoverable(interactionSource = fonte)
+      .focusable(interactionSource = fonte)
+      .acaoBotaoPlayer(fonte, aoTocar = aoTocar)
+      .padding(horizontal = if (compacto) 12.dp else 16.dp, vertical = if (compacto) 7.dp else 9.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(6.dp)
+  ) {
+    if (selecionado) {
+      Icon(
+        imageVector = Icons.Rounded.Check,
+        contentDescription = null,
+        tint = corTexto,
+        modifier = Modifier.size(if (compacto) 15.dp else 17.dp)
+      )
+    } else if (icone != null) {
+      Icon(
+        imageVector = icone,
+        contentDescription = null,
+        tint = corTexto,
+        modifier = Modifier.size(if (compacto) 16.dp else 18.dp)
+      )
+    }
+    Text(
+      text = texto,
+      color = corTexto,
+      fontSize = if (compacto) 12.sp else 13.5.sp,
+      fontWeight = if (selecionado || emFoco) FontWeight.Bold else FontWeight.SemiBold,
+      maxLines = 1
+    )
+  }
+}
+
+@Composable
+private fun BotaoRedondoEngrenagem(
+  compacto: Boolean,
+  tag: String,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val emFoco = focado || hovered
+  val tam = if (compacto) 38.dp else 44.dp
+
+  Box(
+    modifier
+      .testTag(tag)
+      .size(tam)
+      .clip(CircleShape)
+      .background(if (emFoco) Color(0xFFF8FAFC) else Color(0x99334155))
+      .border(if (emFoco) 2.5.dp else 1.dp, if (emFoco) Color.White else Color(0x33FFFFFF), CircleShape)
+      .hoverable(interactionSource = fonte)
+      .focusable(interactionSource = fonte)
+      .acaoBotaoPlayer(fonte, aoTocar = aoTocar),
+    contentAlignment = Alignment.Center
+  ) {
+    Icon(
+      imageVector = Icons.Rounded.Settings,
+      contentDescription = "Aparência das legendas",
+      tint = if (emFoco) Color(0xFF0F172A) else Color.White,
+      modifier = Modifier.size(if (compacto) 19.dp else 22.dp)
+    )
+  }
+}
+
+/**
+ * Overlay de personalizacao visual das legendas estilo Netflix TV (Foto 2):
+ * - Previa em tempo real ("Suas legendas vão ficar assim")
+ * - Tamanho: pequeno / médio / grande
+ * - Estilo: sombra / branco com preto / amarelo com preto / preto com branco
+ */
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun PainelEstiloLegendaNetflix(
+  compacto: Boolean,
+  prefs: PreferenciasLegenda,
+  aoMudarFoco: (Boolean) -> Unit = {},
+  aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
+  aoMudarTamanho: (TamanhoLegenda) -> Unit,
+  aoMudarEstilo: (EstiloLegenda) -> Unit,
+  aoFechar: () -> Unit
+) {
+  val inputMode = LocalInputModeManager.current
+  val focosTamanho = remember { List(TamanhoLegenda.entries.size) { FocusRequester() } }
+  val focosEstilo = remember { List(EstiloLegenda.entries.size) { FocusRequester() } }
+  val focoFechar = remember { FocusRequester() }
+
+  LaunchedEffect(prefs.tamanho) {
+    val idxTamanho = TamanhoLegenda.entries.indexOf(prefs.tamanho).coerceAtLeast(0)
+    aoRegistrarRecuperarFoco {
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      runCatching { focosTamanho[idxTamanho].requestFocus() }
+    }
+  }
+
+  LaunchedEffect(Unit) {
+    runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+    delay(40)
+    val idxTamanho = TamanhoLegenda.entries.indexOf(prefs.tamanho).coerceAtLeast(0)
+    runCatching { focosTamanho[idxTamanho].requestFocus() }
+  }
+
+  Box(
+    Modifier
+      .fillMaxSize()
+      .background(
+        Brush.verticalGradient(
+          0.0f to Color(0x22000000),
+          0.45f to Color(0x55000000),
+          1.0f to Color(0xEB050810)
+        )
+      )
+      .onFocusChanged { aoMudarFoco(it.hasFocus) }
+      .windowInsetsPadding(WindowInsets.safeDrawing)
+      .padding(horizontal = if (compacto) 18.dp else 44.dp, vertical = if (compacto) 16.dp else 30.dp)
+      .pointerInput(Unit) {
+        detectTapGestures { aoFechar() }
+      }
+  ) {
+    // Botao discreto de fechar no topo direito
+    val fonteFechar = remember { MutableInteractionSource() }
+    val fecharFocado by fonteFechar.collectIsFocusedAsState()
+    val fecharHovered by fonteFechar.collectIsHoveredAsState()
+    val fecharDestaque = fecharFocado || fecharHovered
+    Box(
+      Modifier
+        .align(Alignment.TopEnd)
+        .testTag("subtitle_style_close_button")
+        .size(48.dp)
+        .clip(CircleShape)
+        .background(if (fecharDestaque) Color.White else Color(0x991E293B))
+        .border(1.5.dp, if (fecharDestaque) Color.White else Color(0x44FFFFFF), CircleShape)
+        .focusRequester(focoFechar)
+        .focusProperties { down = focosEstilo.first() }
+        .hoverable(interactionSource = fonteFechar)
+        .focusable(interactionSource = fonteFechar)
+        .acaoBotaoPlayer(fonteFechar, aoTocar = aoFechar),
+      contentAlignment = Alignment.Center
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Close,
+        contentDescription = "Fechar estilo das legendas",
+        tint = if (fecharDestaque) Color(0xFF0F172A) else Color.White,
+        modifier = Modifier.size(22.dp)
+      )
+    }
+
+    // Previa em tempo real acima das opcoes
+    Box(
+      Modifier
+        .align(Alignment.BottomCenter)
+        .padding(bottom = if (compacto) 114.dp else 142.dp)
+        .pointerInput(Unit) { detectTapGestures {} },
+      contentAlignment = Alignment.Center
+    ) {
+      val fundoPrevia = when (prefs.estilo) {
+        EstiloLegenda.SOMBRA -> Color.Transparent
+        EstiloLegenda.BRANCO_PRETO, EstiloLegenda.AMARELO_PRETO -> Color(0xEB000000)
+        EstiloLegenda.PRETO_BRANCO -> Color(0xF2FFFFFF)
+      }
+      val corTextoPrevia = when (prefs.estilo) {
+        EstiloLegenda.SOMBRA, EstiloLegenda.BRANCO_PRETO -> Color.White
+        EstiloLegenda.AMARELO_PRETO -> Color(0xFFFFE033)
+        EstiloLegenda.PRETO_BRANCO -> Color(0xFF0F172A)
+      }
+      val sombraPrevia = if (prefs.estilo == EstiloLegenda.SOMBRA) {
+        Shadow(color = Color.Black, offset = Offset(0f, 2f), blurRadius = 8f)
+      } else {
+        null
+      }
+
+      Text(
+        text = "Suas legendas vão ficar assim",
+        style = TextStyle(
+          color = corTextoPrevia,
+          fontSize = prefs.tamanho.previewSp.sp,
+          fontWeight = FontWeight.SemiBold,
+          shadow = sombraPrevia
+        ),
+        modifier = Modifier
+          .testTag("subtitle_style_preview")
+          .clip(RoundedCornerShape(4.dp))
+          .background(fundoPrevia)
+          .padding(horizontal = 12.dp, vertical = 4.dp)
+      )
+    }
+
+    // Controles de Tamanho e Estilo na base, exatamente como a Foto 2 da Netflix
+    Row(
+      Modifier
+        .align(Alignment.BottomStart)
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .pointerInput(Unit) { detectTapGestures {} },
+      horizontalArrangement = Arrangement.spacedBy(if (compacto) 22.dp else 44.dp),
+      verticalAlignment = Alignment.Bottom
+    ) {
+      // Grupo Tamanho
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = "Tamanho: ${prefs.tamanho.rotulo}",
+          color = Color.White,
+          fontSize = if (compacto) 13.sp else 15.sp,
+          fontWeight = FontWeight.Bold
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          TamanhoLegenda.entries.forEachIndexed { idx, tam ->
+            val selecionado = prefs.tamanho == tam
+            val fonte = remember { MutableInteractionSource() }
+            val focado by fonte.collectIsFocusedAsState()
+            val hovered by fonte.collectIsHoveredAsState()
+            val destaque = focado || hovered
+
+            val fontAa = when (tam) {
+              TamanhoLegenda.PEQUENO -> 13.sp
+              TamanhoLegenda.MEDIO -> 17.sp
+              TamanhoLegenda.GRANDE -> 21.sp
+            }
+
+            Row(
+              Modifier
+                .testTag("subtitle_size_${tam.chave}")
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (selecionado) Color(0xFFF8FAFC) else Color(0x99334155))
+                .border(
+                  width = if (destaque) 3.dp else 1.dp,
+                  color = when {
+                    destaque && selecionado -> Cor.accent
+                    destaque -> Color.White
+                    selecionado -> Color.White
+                    else -> Color(0x33FFFFFF)
+                  },
+                  shape = RoundedCornerShape(50)
+                )
+                .focusRequester(focosTamanho[idx])
+                .focusProperties {
+                  up = focoFechar
+                  down = focosTamanho[idx]
+                  left = if (idx > 0) focosTamanho[idx - 1] else focosTamanho[idx]
+                  right = if (idx < focosTamanho.lastIndex) focosTamanho[idx + 1] else focosEstilo.first()
+                }
+                .hoverable(interactionSource = fonte)
+                .focusable(interactionSource = fonte)
+                .acaoBotaoPlayer(fonte) { aoMudarTamanho(tam) }
+                .padding(horizontal = if (compacto) 14.dp else 18.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              if (selecionado) {
+                Icon(
+                  imageVector = Icons.Rounded.Check,
+                  contentDescription = null,
+                  tint = Color(0xFF0F172A),
+                  modifier = Modifier.size(16.dp)
+                )
+              }
+              Text(
+                text = "Aa",
+                color = if (selecionado) Color(0xFF0F172A) else Color.White,
+                fontSize = fontAa,
+                fontWeight = FontWeight.Bold
               )
             }
           }
         }
+      }
 
-        // Barra inferior minimalista: [▶/⏸]  00:01 / 1:40:15  720p  ●━━━━━━━━━━
-        Row(
-          Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xB80B101B))
-            .padding(
-              horizontal = if (compacto) 6.dp else 8.dp,
-              vertical = if (compacto) 5.dp else 7.dp
-            ),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(if (compacto) 10.dp else 14.dp)
-        ) {
-          BotaoQuadradoPlayer(
-            icone = if (tocando) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            descricao = if (tocando) "Pausar" else "Reproduzir",
-            tag = "player_play_pause_button",
-            compacto = compacto
-          ) { virarPlay() }
+      // Grupo Estilo (sombra, branco com preto, amarelo com preto, preto com branco)
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = "Estilo: ${prefs.estilo.rotulo}",
+          color = Color.White,
+          fontSize = if (compacto) 13.sp else 15.sp,
+          fontWeight = FontWeight.Bold
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          EstiloLegenda.entries.forEachIndexed { idx, est ->
+            val selecionado = prefs.estilo == est
+            val fonte = remember { MutableInteractionSource() }
+            val focado by fonte.collectIsFocusedAsState()
+            val hovered by fonte.collectIsHoveredAsState()
+            val destaque = focado || hovered
 
-          Text(
-            "${tempoWeb(onde)} / ${tempoWeb(quanto)}",
-            color = Color(0xFFE2E8F0),
-            fontSize = if (compacto) 11.5.sp else 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1
-          )
+            val corCaixaAa = when (est) {
+              EstiloLegenda.SOMBRA -> Color.Transparent
+              EstiloLegenda.BRANCO_PRETO, EstiloLegenda.AMARELO_PRETO -> Color.Black
+              EstiloLegenda.PRETO_BRANCO -> Color.White
+            }
+            val corLetraAa = when (est) {
+              EstiloLegenda.SOMBRA, EstiloLegenda.BRANCO_PRETO -> Color.White
+              EstiloLegenda.AMARELO_PRETO -> Color(0xFFFFE033)
+              EstiloLegenda.PRETO_BRANCO -> Color(0xFF0F172A)
+            }
 
-          if (qualidade.isNotEmpty()) {
-            Text(
-              qualidade,
-              color = Color(0xFF94A3B8),
-              fontSize = if (compacto) 10.5.sp else 11.5.sp,
-              fontWeight = FontWeight.Medium,
-              maxLines = 1
-            )
-          }
-
-          TrilhoWeb(
-            fracao = if (quanto > 0) (onde.toFloat() / quanto).coerceIn(0f, 1f) else 0f,
-            guardada = if (quanto > 0) (guardado.toFloat() / quanto).coerceIn(0f, 1f) else 0f,
-            modifier = Modifier.weight(1f),
-            aoArrastar = { f ->
-              acordar()
-              if (quanto > 0) {
-                val alvo = (quanto * f).toLong()
-                seekInicialPendente = false
-                alvoRetomada = alvo
-                onde = alvo
-                player.seekTo(alvo)
-                if (jaComecouReproduzir) salvarProgressoAtual(alvo)
+            Row(
+              Modifier
+                .testTag("subtitle_style_${est.chave}")
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (selecionado) Color(0xAA475569) else Color(0x99334155))
+                .border(
+                  width = if (destaque) 3.dp else if (selecionado) 2.dp else 1.dp,
+                  color = when {
+                    destaque && selecionado -> Cor.accent
+                    destaque || selecionado -> Color.White
+                    else -> Color(0x33FFFFFF)
+                  },
+                  shape = RoundedCornerShape(50)
+                )
+                .focusRequester(focosEstilo[idx])
+                .focusProperties {
+                  up = focoFechar
+                  down = focosEstilo[idx]
+                  left = if (idx > 0) focosEstilo[idx - 1] else focosTamanho.last()
+                  right = if (idx < focosEstilo.lastIndex) focosEstilo[idx + 1] else focosEstilo[idx]
+                }
+                .hoverable(interactionSource = fonte)
+                .focusable(interactionSource = fonte)
+                .acaoBotaoPlayer(fonte) { aoMudarEstilo(est) }
+                .padding(horizontal = if (compacto) 12.dp else 16.dp, vertical = 7.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              if (selecionado) {
+                Icon(
+                  imageVector = Icons.Rounded.Check,
+                  contentDescription = null,
+                  tint = Color.White,
+                  modifier = Modifier.size(16.dp)
+                )
               }
-            },
-            aoPularTecla = { deltaMs -> correr(deltaMs) }
-          )
+              Box(
+                Modifier
+                  .clip(RoundedCornerShape(4.dp))
+                  .background(corCaixaAa)
+                  .padding(horizontal = 7.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+              ) {
+                Text(
+                  text = "Aa",
+                  style = TextStyle(
+                    color = corLetraAa,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    shadow = if (est == EstiloLegenda.SOMBRA) {
+                      Shadow(Color.Black, Offset(0f, 1.5f), 5f)
+                    } else {
+                      null
+                    }
+                  )
+                )
+              }
+            }
+          }
         }
       }
     }
@@ -1127,9 +3033,407 @@ private fun Palco(
 }
 
 /**
- * Faixa de classificacao indicativa exibida nos primeiros segundos da reproducao,
- * no estilo Netflix Brasil: barra vertical colorida | "Classificação" | selo oficial (AL/A10/A12/A14/A16/A18) | descritores.
+ * Modal "Audio, Legendas e Qualidade (ABR)" estilo Netflix ("Outro..." / "OPÇÕES").
  */
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun PainelAudioELegendas(
+  compacto: Boolean,
+  qualidadesVideo: List<OpcaoQualidadeVideo>,
+  qualidadeSelecionadaId: String,
+  qualidadeAtual: String,
+  servidoresDisponiveis: List<Fonte>,
+  urlAtualServidor: String,
+  opcoesAudio: List<OpcaoAudioPlayer>,
+  idiomaAudioAtivo: String,
+  legendas: List<LegendaOpcao>,
+  faixasLegendaEmbutidas: List<Pair<String, String>>,
+  legendaAtivaId: String?,
+  carregandoLegendas: Boolean,
+  aoMudarFoco: (Boolean) -> Unit = {},
+  aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
+  aoSelecionarQualidade: (OpcaoQualidadeVideo) -> Unit,
+  aoSelecionarServidor: (Fonte) -> Unit,
+  aoSelecionarAudio: (OpcaoAudioPlayer) -> Unit,
+  aoSelecionarLegenda: (String?) -> Unit,
+  aoFechar: () -> Unit
+) {
+  val inputMode = LocalInputModeManager.current
+  val temVariosServidores = servidoresDisponiveis.size > 1
+  val totalLegendas = 1 + legendas.size + faixasLegendaEmbutidas.size
+  val focosQualidade = remember(qualidadesVideo.size) { List(qualidadesVideo.size.coerceAtLeast(1)) { FocusRequester() } }
+  val focosServidor = remember(servidoresDisponiveis.size) { List(servidoresDisponiveis.size.coerceAtLeast(1)) { FocusRequester() } }
+  val focosAudio = remember(opcoesAudio.size) { List(opcoesAudio.size.coerceAtLeast(1)) { FocusRequester() } }
+  val focosLegenda = remember(totalLegendas) { List(totalLegendas.coerceAtLeast(1)) { FocusRequester() } }
+  val focoFechar = remember { FocusRequester() }
+
+  LaunchedEffect(totalLegendas) {
+    aoRegistrarRecuperarFoco {
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      runCatching { focosLegenda.firstOrNull()?.requestFocus() }
+    }
+  }
+
+  LaunchedEffect(Unit) {
+    runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+    delay(40)
+    runCatching { focosLegenda.firstOrNull()?.requestFocus() }
+  }
+
+  Box(
+    Modifier
+      .fillMaxSize()
+      .background(Color(0xD9050810))
+      .onFocusChanged { aoMudarFoco(it.hasFocus) }
+      .windowInsetsPadding(WindowInsets.safeDrawing)
+      .pointerInput(Unit) {
+        detectTapGestures { aoFechar() }
+      },
+    contentAlignment = Alignment.Center
+  ) {
+    Column(
+      Modifier
+        .fillMaxWidth()
+        .widthIn(max = 760.dp)
+        .padding(if (compacto) 16.dp else 28.dp)
+        .clip(RoundedCornerShape(14.dp))
+        .background(Color(0xFF0F172A))
+        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+        .pointerInput(Unit) { detectTapGestures {} }
+        .padding(if (compacto) 16.dp else 24.dp)
+    ) {
+      Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+      ) {
+        Text(
+          text = "Áudio, Legendas e Qualidade",
+          color = Color.White,
+          fontSize = if (compacto) 18.sp else 21.sp,
+          fontWeight = FontWeight.Bold
+        )
+        val fonteFechar = remember { MutableInteractionSource() }
+        val fecharFoc by fonteFechar.collectIsFocusedAsState()
+        val fecharHover by fonteFechar.collectIsHoveredAsState()
+        val fecharDest = fecharFoc || fecharHover
+        Box(
+          Modifier
+            .testTag("audio_subtitles_modal_close")
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(if (fecharDest) Color.White else Color(0x33FFFFFF))
+            .focusRequester(focoFechar)
+            .focusProperties {
+              down = focosQualidade.first()
+              left = focosQualidade.first()
+            }
+            .hoverable(interactionSource = fonteFechar)
+            .focusable(interactionSource = fonteFechar)
+            .acaoBotaoPlayer(fonteFechar, aoTocar = aoFechar),
+          contentAlignment = Alignment.Center
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = "Fechar",
+            tint = if (fecharDest) Color(0xFF0F172A) else Color.White,
+            modifier = Modifier.size(20.dp)
+          )
+        }
+      }
+
+      Spacer(Modifier.height(10.dp))
+
+      // Selecao de Qualidade ABR (Auto nativo + resolucoes do manifesto .m3u8 sem reiniciar o video)
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+          text = "Qualidade (ABR)",
+          color = Cor.accent,
+          fontSize = 13.sp,
+          fontWeight = FontWeight.Bold
+        )
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          qualidadesVideo.forEachIndexed { idx, op ->
+            val ativa = op.id == qualidadeSelecionadaId
+            val rotuloChip = if (op.id == AbrConfig.ID_AUTO && qualidadeAtual.isNotEmpty()) {
+              "Auto ($qualidadeAtual)"
+            } else {
+              op.rotulo
+            }
+            PilulaNetflixPlayer(
+              texto = rotuloChip,
+              selecionado = ativa,
+              compacto = true,
+              tag = "modal_quality_${op.id}",
+              modifier = Modifier
+                .focusRequester(focosQualidade[idx])
+                .focusProperties {
+                  up = focoFechar
+                  down = when {
+                    temVariosServidores -> focosServidor.first()
+                    idx == 0 && opcoesAudio.isNotEmpty() -> focosAudio.first()
+                    else -> focosLegenda.first()
+                  }
+                  left = if (idx > 0) focosQualidade[idx - 1] else focosQualidade[idx]
+                  right = if (idx < qualidadesVideo.lastIndex) focosQualidade[idx + 1] else focosQualidade[idx]
+                }
+            ) {
+              aoSelecionarQualidade(op)
+              aoFechar()
+            }
+          }
+        }
+      }
+
+      if (temVariosServidores) {
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Servidor (se travar, troque o espelho)",
+            color = Cor.accent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+          )
+          Row(
+            Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            val nomesRepetidos = servidoresDisponiveis
+              .groupingBy { it.nome?.takeIf { n -> n.isNotBlank() } ?: "Servidor" }
+              .eachCount()
+            servidoresDisponiveis.forEachIndexed { idx, srv ->
+              val ativo = srv.url == urlAtualServidor
+              val nomeSrv = srv.nome?.takeIf { it.isNotBlank() } ?: "Servidor"
+              val rotuloSrv = if ((nomesRepetidos[nomeSrv] ?: 0) > 1) {
+                "$nomeSrv · ${Fonte.rotuloDeIdioma(srv.idioma)}"
+              } else {
+                nomeSrv
+              }
+              PilulaNetflixPlayer(
+                texto = rotuloSrv,
+                selecionado = ativo,
+                compacto = true,
+                tag = "modal_server_$idx",
+                modifier = Modifier
+                  .focusRequester(focosServidor[idx])
+                  .focusProperties {
+                    up = focosQualidade.first()
+                    down = if (idx == 0 && opcoesAudio.isNotEmpty()) focosAudio.first() else focosLegenda.first()
+                    left = if (idx > 0) focosServidor[idx - 1] else focosServidor[idx]
+                    right = if (idx < servidoresDisponiveis.lastIndex) focosServidor[idx + 1] else focosServidor[idx]
+                  }
+              ) {
+                aoSelecionarServidor(srv)
+                aoFechar()
+              }
+            }
+          }
+        }
+      }
+
+      Spacer(Modifier.height(12.dp))
+
+      Row(
+        Modifier.fillMaxWidth().heightIn(max = if (compacto) 190.dp else 280.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp)
+      ) {
+        // Coluna Áudio
+        Column(
+          Modifier
+            .weight(1f)
+            .verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Text(
+            text = "Áudio",
+            color = Cor.accent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+          )
+          opcoesAudio.forEachIndexed { idx, op ->
+            val ativo = idiomasEquivalentes(idiomaAudioAtivo, op.idiomaNormalizado)
+            ItemModalAudioLegenda(
+              texto = op.rotulo,
+              selecionado = ativo,
+              tag = "modal_audio_option_$idx",
+              modifier = Modifier
+                .focusRequester(focosAudio[idx])
+                .focusProperties {
+                  left = focosAudio[idx]
+                  right = focosLegenda.first()
+                  up = if (idx > 0) focosAudio[idx - 1] else if (temVariosServidores) focosServidor.first() else focosQualidade.first()
+                  down = if (idx < opcoesAudio.lastIndex) focosAudio[idx + 1] else focosAudio[idx]
+                }
+            ) {
+              aoSelecionarAudio(op)
+              aoFechar()
+            }
+          }
+        }
+
+        // Coluna Legendas
+        Column(
+          Modifier
+            .weight(1f)
+            .verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Text(
+              text = "Legendas",
+              color = Cor.accent,
+              fontSize = 13.sp,
+              fontWeight = FontWeight.Bold
+            )
+            if (carregandoLegendas) {
+              Text("Carregando...", color = Cor.muted, fontSize = 11.sp)
+            }
+          }
+
+          ItemModalAudioLegenda(
+            texto = "Desativadas",
+            selecionado = legendaAtivaId == null,
+            tag = "modal_subtitle_off",
+            modifier = Modifier
+              .focusRequester(focosLegenda[0])
+              .focusProperties {
+                left = focosAudio.first()
+                right = focosLegenda[0]
+                up = if (temVariosServidores) focosServidor.first() else focosQualidade.first()
+                down = if (totalLegendas > 1) focosLegenda[1] else focosLegenda[0]
+              }
+          ) {
+            aoSelecionarLegenda(null)
+            aoFechar()
+          }
+
+          legendas.forEachIndexed { idx, leg ->
+            val pos = idx + 1
+            val ativo = legendaAtivaId == leg.id || legendaAtivaId == leg.lang
+            ItemModalAudioLegenda(
+              texto = leg.rotulo,
+              selecionado = ativo,
+              tag = "modal_subtitle_${leg.id}",
+              modifier = Modifier
+                .focusRequester(focosLegenda[pos])
+                .focusProperties {
+                  left = focosAudio.first()
+                  right = focosLegenda[pos]
+                  up = focosLegenda[pos - 1]
+                  down = if (pos + 1 < totalLegendas) focosLegenda[pos + 1] else focosLegenda[pos]
+                }
+            ) {
+              aoSelecionarLegenda(leg.id)
+              aoFechar()
+            }
+          }
+
+          faixasLegendaEmbutidas.forEachIndexed { idx, (idFaixa, label) ->
+            val pos = 1 + legendas.size + idx
+            val ativo = legendaAtivaId == idFaixa
+            ItemModalAudioLegenda(
+              texto = label,
+              selecionado = ativo,
+              tag = "modal_embedded_subtitle_$idx",
+              modifier = Modifier
+                .focusRequester(focosLegenda[pos])
+                .focusProperties {
+                  left = focosAudio.first()
+                  right = focosLegenda[pos]
+                  up = focosLegenda[pos - 1]
+                  down = if (pos + 1 < totalLegendas) focosLegenda[pos + 1] else focosLegenda[pos]
+                }
+            ) {
+              aoSelecionarLegenda(idFaixa)
+              aoFechar()
+            }
+          }
+
+          if (legendas.isEmpty() && faixasLegendaEmbutidas.isEmpty()) {
+            Text(
+              text = "Nenhuma legenda externa encontrada para este título.",
+              color = Cor.muted,
+              fontSize = 12.sp,
+              modifier = Modifier.padding(top = 6.dp)
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ItemModalAudioLegenda(
+  texto: String,
+  selecionado: Boolean,
+  tag: String,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
+
+  Row(
+    modifier
+      .testTag(tag)
+      .fillMaxWidth()
+      .heightIn(min = 44.dp)
+      .clip(RoundedCornerShape(8.dp))
+      .background(
+        when {
+          destaque -> Color(0xFF1E3A5F)
+          selecionado -> Color(0xFF1B2840)
+          else -> Color(0xFF141D2E)
+        }
+      )
+      .border(
+        width = if (destaque) 2.dp else 1.dp,
+        color = if (destaque) Color.White else if (selecionado) Cor.accent else Color(0x22FFFFFF),
+        shape = RoundedCornerShape(8.dp)
+      )
+      .hoverable(interactionSource = fonte)
+      .focusable(interactionSource = fonte)
+      .acaoBotaoPlayer(fonte, aoTocar = aoTocar)
+      .padding(horizontal = 12.dp, vertical = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp)
+  ) {
+    if (selecionado) {
+      Icon(
+        imageVector = Icons.Rounded.Check,
+        contentDescription = null,
+        tint = Cor.accent,
+        modifier = Modifier.size(16.dp)
+      )
+    } else {
+      Spacer(Modifier.size(16.dp))
+    }
+    Text(
+      text = texto,
+      color = Color.White,
+      fontSize = 13.5.sp,
+      fontWeight = if (selecionado || destaque) FontWeight.Bold else FontWeight.Medium,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis
+    )
+  }
+}
+
 @Composable
 private fun BannerClassificacaoIndicativa(
   info: ClassificacaoIndicativa,
@@ -1227,22 +3531,26 @@ private fun BannerClassificacaoIndicativa(
 }
 
 @Composable
-private fun BotaoVoltarPlayer(aoTocar: () -> Unit) {
+private fun BotaoVoltarPlayer(
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
   val hovered by fonte.collectIsHoveredAsState()
   val destaque = focado || hovered
   val forma = RoundedCornerShape(8.dp)
   Row(
-    Modifier
+    modifier
       .testTag("player_back_button")
+      .heightIn(min = 48.dp)
       .clip(forma)
       .background(if (destaque) Color(0xCC1E293B) else Color(0x990D1320))
-      .border(1.dp, if (destaque) Cor.accent else Color(0x28FFFFFF), forma)
+      .border(if (destaque) 2.dp else 1.dp, if (destaque) Color.White else Color(0x28FFFFFF), forma)
       .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
-      .clickable(interactionSource = fonte, indication = null) { aoTocar() }
-      .padding(horizontal = 12.dp, vertical = 8.dp),
+      .acaoBotaoPlayer(fonte, aoTocar = aoTocar)
+      .padding(horizontal = 14.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(6.dp)
   ) {
@@ -1267,23 +3575,28 @@ private fun BotaoProximoEpisodio(
   compacto: Boolean,
   rotulo: String = "Próximo ▸",
   focavel: Boolean = true,
+  selecionado: Boolean = false,
+  modifier: Modifier = Modifier,
   aoTocar: () -> Unit
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
   val hovered by fonte.collectIsHoveredAsState()
-  val destaque = focado || hovered
+  val destaque = focado || hovered || selecionado
   val forma = RoundedCornerShape(8.dp)
   Box(
-    Modifier
+    modifier
       .testTag("player_next_episode_button")
+      .heightIn(min = 48.dp)
       .clip(forma)
       .background(if (destaque) Cor.accentStrong else Color(0xCC141B2B))
-      .border(1.dp, if (destaque) Color.White else Color(0x33FFFFFF), forma)
+      .border(if (destaque) 2.dp else 1.dp, if (destaque) Color.White else Color(0x33FFFFFF), forma)
       .hoverable(interactionSource = fonte)
-      .then(if (focavel) Modifier.focusable(interactionSource = fonte) else Modifier)
-      .clickable(interactionSource = fonte, indication = null) { aoTocar() }
-      .padding(horizontal = if (compacto) 10.dp else 14.dp, vertical = if (compacto) 6.dp else 8.dp)
+      .focusProperties { canFocus = focavel }
+      .focusable(interactionSource = fonte)
+      .acaoBotaoPlayer(fonte, aoTocar = aoTocar)
+      .padding(horizontal = if (compacto) 12.dp else 16.dp, vertical = if (compacto) 8.dp else 10.dp),
+    contentAlignment = Alignment.Center
   ) {
     Text(
       if (carregando) "Procurando…" else rotulo,
@@ -1294,69 +3607,371 @@ private fun BotaoProximoEpisodio(
   }
 }
 
-/** Botao quadrado arredondado do player (play/pause). */
 @Composable
-private fun BotaoQuadradoPlayer(
-  icone: ImageVector,
-  descricao: String,
-  tag: String,
+private fun BotaoIconePlayPausePlayer(
+  tocando: Boolean,
   compacto: Boolean,
+  tag: String,
+  modifier: Modifier = Modifier,
   aoTocar: () -> Unit
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
   val hovered by fonte.collectIsHoveredAsState()
   val destaque = focado || hovered
-  val forma = RoundedCornerShape(8.dp)
-  val tam = if (compacto) 36.dp else 40.dp
+  val tam = if (compacto) 44.dp else 48.dp
 
   Box(
-    Modifier
+    modifier
       .testTag(tag)
       .size(tam)
-      .clip(forma)
-      .background(if (destaque) Color(0xFF1F2D45) else Color(0xCC151B28))
+      .clip(CircleShape)
+      .background(if (destaque) Color(0x44FFFFFF) else Color.Transparent)
       .border(
-        width = if (destaque) 1.5.dp else 1.dp,
-        color = if (destaque) Cor.accent else Color(0x26FFFFFF),
-        shape = forma
+        width = if (destaque) 2.dp else 0.dp,
+        color = if (destaque) Color.White else Color.Transparent,
+        shape = CircleShape
       )
       .hoverable(interactionSource = fonte)
       .focusable(interactionSource = fonte)
-      .clickable(interactionSource = fonte, indication = null) { aoTocar() },
+      .acaoBotaoPlayer(fonte, aoTocar = aoTocar),
+    contentAlignment = Alignment.Center
+  ) {
+    Icon(
+      imageVector = if (tocando) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+      contentDescription = if (tocando) "Pausar" else "Reproduzir",
+      tint = Color.White,
+      modifier = Modifier.size(if (compacto) 28.dp else 32.dp)
+    )
+  }
+}
+
+@Composable
+private fun BotaoIconeTopoTv(
+  icone: ImageVector,
+  descricao: String,
+  tag: String,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
+  Box(
+    modifier
+      .testTag(tag)
+      .size(44.dp)
+      .clip(CircleShape)
+      .background(if (destaque) Color(0x44FFFFFF) else Color(0x55000000))
+      .border(if (destaque) 2.dp else 0.dp, if (destaque) Color.White else Color.Transparent, CircleShape)
+      .hoverable(interactionSource = fonte)
+      .focusable(interactionSource = fonte)
+      .acaoBotaoPlayer(fonte, aoTocar = aoTocar),
     contentAlignment = Alignment.Center
   ) {
     Icon(
       imageVector = icone,
       contentDescription = descricao,
       tint = Color.White,
-      modifier = Modifier.size(if (compacto) 19.dp else 22.dp)
+      modifier = Modifier.size(24.dp)
     )
   }
 }
 
-/**
- * Trilho horizontal igual ao do player web:
- * linha discreta cinza, camada de buffer, progresso branco e bolinha branca
- * na ponta. Suporta toque direto, arrastar com o dedo e setas do controle.
- */
+@Composable
+private fun BotaoOpcoesTv(
+  tag: String,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
+  Box(
+    modifier
+      .testTag(tag)
+      .heightIn(min = 38.dp)
+      .clip(RoundedCornerShape(6.dp))
+      .background(if (destaque) Color.White else Color(0x55000000))
+      .border(if (destaque) 2.dp else 0.dp, if (destaque) Color.White else Color.Transparent, RoundedCornerShape(6.dp))
+      .hoverable(interactionSource = fonte)
+      .focusable(interactionSource = fonte)
+      .acaoBotaoPlayer(fonte, aoTocar = aoTocar)
+      .padding(horizontal = 10.dp, vertical = 6.dp),
+    contentAlignment = Alignment.Center
+  ) {
+    Text(
+      text = "OPÇÕES",
+      style = TextStyle(
+        color = if (destaque) Color(0xFF090A0F) else Color.White,
+        fontSize = 13.5.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 0.6.sp,
+        shadow = if (destaque) null else Shadow(Color.Black, Offset(0f, 1.5f), 4f)
+      ),
+      maxLines = 1
+    )
+  }
+}
+
+@Composable
+private fun FaixaMiniaturasScrub(
+  posicaoAlvoMs: Long,
+  duracaoMs: Long,
+  urlVideo: String,
+  ehHls: Boolean,
+  referer: String?,
+  fundoFallback: String?,
+  compacto: Boolean,
+  extrator: ExtratorMiniaturasScrub
+) {
+  val offsets = listOf(-2, -1, 0, 1, 2)
+  val larguraCentral = if (compacto) 156.dp else 204.dp
+  val alturaCentral = if (compacto) 88.dp else 115.dp
+  val larguraLado = if (compacto) 128.dp else 166.dp
+  val alturaLado = if (compacto) 72.dp else 94.dp
+
+  Box(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(alturaCentral + 20.dp)
+      .testTag("player_scrub_filmstrip"),
+    contentAlignment = Alignment.Center
+  ) {
+    // Linha guia vertical branca no centro, ligando o card em foco ate a barra de tempo
+    Box(
+      Modifier
+        .width(2.dp)
+        .height(alturaCentral + 20.dp)
+        .background(
+          Brush.verticalGradient(
+            listOf(Color.Transparent, Color(0xCCFFFFFF), Color.White)
+          )
+        )
+    )
+
+    Row(
+      horizontalArrangement = Arrangement.spacedBy(if (compacto) 6.dp else 10.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      offsets.forEach { deltaIdx ->
+        val alvoCardMs = posicaoAlvoMs + deltaIdx * 10_000L
+        val valido = alvoCardMs >= 0L && (duracaoMs <= 0L || alvoCardMs <= duracaoMs)
+        val ehCentro = deltaIdx == 0
+        val w = if (ehCentro) larguraCentral else larguraLado
+        val h = if (ehCentro) alturaCentral else alturaLado
+
+        var frameBitmap by remember(alvoCardMs / 10_000L, urlVideo) {
+          mutableStateOf(if (valido) extrator.lerCache(alvoCardMs) else null)
+        }
+
+        LaunchedEffect(valido, alvoCardMs / 10_000L, urlVideo, ehHls, referer) {
+          if (!valido || urlVideo.isBlank() || frameBitmap != null) return@LaunchedEffect
+          frameBitmap = extrator.extrair(alvoCardMs, urlVideo, ehHls, referer)
+        }
+
+        Box(
+          Modifier
+            .width(w)
+            .height(h)
+            .clip(RoundedCornerShape(if (ehCentro) 6.dp else 4.dp))
+            .background(Color(0xE60B0F17))
+            .border(
+              width = if (ehCentro) 2.5.dp else 1.dp,
+              color = if (ehCentro) Color.White else if (valido) Color(0x33FFFFFF) else Color(0x18FFFFFF),
+              shape = RoundedCornerShape(if (ehCentro) 6.dp else 4.dp)
+            ),
+          contentAlignment = Alignment.Center
+        ) {
+          if (valido) {
+            if (frameBitmap != null) {
+              Image(
+                bitmap = frameBitmap!!,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+              )
+            } else if (!fundoFallback.isNullOrBlank()) {
+              AsyncImage(
+                model = fundoFallback,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+              )
+              Box(Modifier.fillMaxSize().background(Color(0x66000000)))
+            }
+            if (!ehCentro) {
+              Box(Modifier.fillMaxSize().background(Color(0x4D000000)))
+            }
+            if (frameBitmap == null) {
+              Text(
+                text = tempoWeb(alvoCardMs),
+                color = Color.White,
+                fontSize = if (ehCentro) 13.sp else 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                  .clip(RoundedCornerShape(4.dp))
+                  .background(Color(0xAA000000))
+                  .padding(horizontal = 6.dp, vertical = 2.dp)
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+private class ExtratorMiniaturasScrub {
+  private val cache = LruCache<Long, ImageBitmap>(36)
+  private val mutex = Mutex()
+  @Volatile
+  private var urlMapeada: String? = null
+  @Volatile
+  private var segmentosHls: List<Triple<Long, Long, String>> = emptyList()
+
+  fun lerCache(tempoMs: Long): ImageBitmap? =
+    cache.get(tempoMs.coerceAtLeast(0L) / 10_000L)
+
+  fun limpar() {
+    cache.evictAll()
+    urlMapeada = null
+    segmentosHls = emptyList()
+  }
+
+  private suspend fun resolverSegmentosHls(
+    urlPlaylist: String,
+    referer: String?
+  ): List<Triple<Long, Long, String>> {
+    if (urlMapeada == urlPlaylist && segmentosHls.isNotEmpty()) return segmentosHls
+    val cabecalhos = Http.cabecalhosVideo(referer)
+    var playlistAlvo = urlPlaylist
+    var corpo = runCatching { Http.texto(playlistAlvo, cabecalhos, usarSonda = true) }.getOrNull()
+      ?: return emptyList()
+
+    // Se for master playlist, pega o stream de menor banda para decodificar miniaturas rapido.
+    if (corpo.contains("#EXT-X-STREAM-INF")) {
+      val linhas = corpo.lines()
+      var melhorUri: String? = null
+      var menorBw = Long.MAX_VALUE
+      var i = 0
+      while (i < linhas.size) {
+        val l = linhas[i].trim()
+        if (l.startsWith("#EXT-X-STREAM-INF")) {
+          val bw = Regex("BANDWIDTH=(\\d+)").find(l)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 999_999_999L
+          val prox = linhas.drop(i + 1).firstOrNull { it.trim().isNotEmpty() && !it.trim().startsWith("#") }?.trim()
+          if (!prox.isNullOrBlank() && bw < menorBw) {
+            menorBw = bw
+            melhorUri = runCatching { URI(playlistAlvo).resolve(prox).toString() }.getOrNull()
+          }
+        }
+        i++
+      }
+      if (!melhorUri.isNullOrBlank()) {
+        playlistAlvo = melhorUri
+        corpo = runCatching { Http.texto(playlistAlvo, cabecalhos, usarSonda = true) }.getOrNull()
+          ?: return emptyList()
+      }
+    }
+
+    val saida = ArrayList<Triple<Long, Long, String>>()
+    var acumuladoMs = 0L
+    var durProxMs = 0L
+    for (linhaRaw in corpo.lines()) {
+      val l = linhaRaw.trim()
+      if (l.isEmpty()) continue
+      if (l.startsWith("#EXTINF:")) {
+        val numStr = l.removePrefix("#EXTINF:").substringBefore(",").trim()
+        val segs = numStr.toDoubleOrNull() ?: 0.0
+        durProxMs = (segs * 1000.0).toLong().coerceAtLeast(1000L)
+      } else if (!l.startsWith("#") && durProxMs > 0L) {
+        val absUrl = runCatching { URI(playlistAlvo).resolve(l).toString() }.getOrNull()
+        if (!absUrl.isNullOrBlank()) {
+          val fim = acumuladoMs + durProxMs
+          saida.add(Triple(acumuladoMs, fim, absUrl))
+          acumuladoMs = fim
+        }
+        durProxMs = 0L
+      }
+    }
+    urlMapeada = urlPlaylist
+    segmentosHls = saida
+    return saida
+  }
+
+  suspend fun extrair(
+    tempoMs: Long,
+    urlVideo: String,
+    ehHls: Boolean,
+    referer: String?
+  ): ImageBitmap? {
+    val balde = tempoMs.coerceAtLeast(0L) / 10_000L
+    cache.get(balde)?.let { return it }
+    return withContext(Dispatchers.IO) {
+      mutex.withLock {
+        cache.get(balde)?.let { return@withLock it }
+        val alvoMs = balde * 10_000L
+        val cabecalhos = Http.cabecalhosVideo(referer)
+        var fonteAlvo = urlVideo
+        var tempoNaFonteUs = alvoMs * 1000L
+
+        if (ehHls) {
+          val segs = resolverSegmentosHls(urlVideo, referer)
+          val encontrado = segs.firstOrNull { alvoMs >= it.first && alvoMs < it.second }
+            ?: segs.lastOrNull()
+            ?: return@withLock null
+          fonteAlvo = encontrado.third
+          tempoNaFonteUs = ((alvoMs - encontrado.first).coerceAtLeast(0L)) * 1000L
+        }
+
+        val mmr = MediaMetadataRetriever()
+        try {
+          mmr.setDataSource(fonteAlvo, cabecalhos)
+          val raw = (
+            mmr.getFrameAtTime(tempoNaFonteUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+              ?: if (ehHls) mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) else null
+          ) ?: return@withLock null
+          val scaled = if (raw.width > 240) {
+            val h = ((raw.height.toFloat() / raw.width.toFloat()) * 224f).roundToInt().coerceAtLeast(64)
+            Bitmap.createScaledBitmap(raw, 224, h, true).also {
+              if (it !== raw) raw.recycle()
+            }
+          } else {
+            raw
+          }
+          val img = scaled.asImageBitmap()
+          cache.put(balde, img)
+          img
+        } catch (_: Exception) {
+          null
+        } finally {
+          runCatching { mmr.release() }
+        }
+      }
+    }
+  }
+}
+
 @Composable
 private fun TrilhoWeb(
   fracao: Float,
   guardada: Float,
+  corProgresso: Color = Cor.accent,
   modifier: Modifier = Modifier,
   aoArrastar: (Float) -> Unit,
   aoPularTecla: (Long) -> Unit
 ) {
   val fonte = remember { MutableInteractionSource() }
   val focado by fonte.collectIsFocusedAsState()
-  var larguraPx by remember { mutableStateOf(1) }
+  var larguraPx by remember { mutableIntStateOf(1) }
   val f = fracao.coerceIn(0f, 1f)
   val g = guardada.coerceIn(0f, 1f)
 
   Box(
     modifier
-      .height(30.dp)
+      .height(34.dp)
       .onSizeChanged { if (it.width > 0) larguraPx = it.width }
       .focusable(interactionSource = fonte)
       .onKeyEvent { evento ->
@@ -1387,7 +4002,6 @@ private fun TrilhoWeb(
     contentAlignment = Alignment.CenterStart
   ) {
     val alturaLinha = if (focado) 6.dp else 4.dp
-    // Fundo da barra
     Box(
       Modifier
         .fillMaxWidth()
@@ -1395,7 +4009,6 @@ private fun TrilhoWeb(
         .clip(RoundedCornerShape(50))
         .background(Color(0x3DFFFFFF))
     )
-    // Buffer
     Box(
       Modifier
         .fillMaxWidth(g)
@@ -1403,15 +4016,13 @@ private fun TrilhoWeb(
         .clip(RoundedCornerShape(50))
         .background(Color(0x66FFFFFF))
     )
-    // Progresso assistido
     Box(
       Modifier
         .fillMaxWidth(f)
         .height(alturaLinha)
         .clip(RoundedCornerShape(50))
-        .background(if (focado) Cor.accent else Color(0xFFE2E8F0))
+        .background(corProgresso)
     )
-    // Bolinha branca igual a imagem do player web
     val tamBolinha = if (focado) 14.dp else 11.dp
     Box(
       Modifier
@@ -1424,14 +4035,13 @@ private fun TrilhoWeb(
         .background(Color.White)
         .border(
           width = if (focado) 2.dp else 0.dp,
-          color = if (focado) Cor.accent else Color.Transparent,
+          color = if (focado) corProgresso else Color.Transparent,
           shape = CircleShape
         )
     )
   }
 }
 
-/** Formato igual ao web: 00:01 quando < 1h, e 1:40:15 quando passa de 1 hora. */
 private fun tempoWeb(ms: Long): String {
   if (ms <= 0) return "00:00"
   val s = ms / 1000
@@ -1445,11 +4055,49 @@ private fun tempoWeb(ms: Long): String {
   }
 }
 
-/**
- * Envolve o AudioSink padrao para ressincronizar automaticamente quando um
- * stream HLS/MPEG-TS apresenta um salto de PTS de audio acima de 200ms entre
- * segmentos sem a tag `#EXT-X-DISCONTINUITY`.
- */
+@OptIn(UnstableApi::class)
+@Composable
+private fun SuperficieVideoPlayer(
+  player: ExoPlayer,
+  prefsLegenda: PreferenciasLegenda
+) {
+  AndroidView(
+    factory = { c ->
+      PlayerView(c).apply {
+        useController = false
+        isFocusable = false
+        isFocusableInTouchMode = false
+        descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+        setUseArtwork(false)
+        setKeepContentOnPlayerReset(true)
+        setShutterBackgroundColor(android.graphics.Color.BLACK)
+        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        subtitleView?.apply {
+          setApplyEmbeddedStyles(false)
+          setApplyEmbeddedFontSizes(false)
+          setStyle(prefsLegenda.estilo.captionStyleCompat())
+          setFractionalTextSize(prefsLegenda.tamanho.fracao)
+        }
+        tag = prefsLegenda
+        this.player = player
+      }
+    },
+    update = { view ->
+      if (view.tag != prefsLegenda) {
+        view.tag = prefsLegenda
+        view.subtitleView?.apply {
+          setApplyEmbeddedStyles(false)
+          setApplyEmbeddedFontSizes(false)
+          setStyle(prefsLegenda.estilo.captionStyleCompat())
+          setFractionalTextSize(prefsLegenda.tamanho.fracao)
+        }
+      }
+    },
+    modifier = Modifier.fillMaxSize().focusProperties { canFocus = false }
+  )
+}
+
 @OptIn(UnstableApi::class)
 private class TolerantAudioSink(
   private val delegate: AudioSink

@@ -1,0 +1,208 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'kellyzauso@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserAccount(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 200));
+    }
+
+    function isValidPerfil(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 30 &&
+             data.infantil is bool &&
+             data.cor is string && data.cor.size() >= 1 && data.cor.size() <= 20 &&
+             data.figura is string && data.figura.size() >= 1 && data.figura.size() <= 40;
+    }
+
+    function isValidProgresso(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.perfilId) &&
+             data.tmdbId is int && data.tmdbId > 0 &&
+             data.kind in ['filme', 'serie', 'anime'] &&
+             data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 200 &&
+             (!('poster' in data) || (data.poster is string && data.poster.size() <= 500)) &&
+             (!('backdrop' in data) || (data.backdrop is string && data.backdrop.size() <= 500)) &&
+             data.temporada is int && data.temporada >= 1 &&
+             data.episodio is int && data.episodio >= 1 &&
+             data.segundo is int && data.segundo >= 0 &&
+             data.duracao is int && data.duracao >= 0 &&
+             data.terminou is bool &&
+             data.vistoEmMs is int && data.vistoEmMs >= 0;
+    }
+
+    function isValidAppAtualizacao(data) {
+      return data.versaoCodigo is int && data.versaoCodigo >= 1 && data.versaoCodigo <= 1000000 &&
+             data.versaoNome is string && data.versaoNome.size() >= 1 && data.versaoNome.size() <= 30 &&
+             data.urlApk is string && data.urlApk.size() >= 8 && data.urlApk.size() <= 500 &&
+             data.urlApk.matches('^https?://.+') &&
+             (!('notas' in data) || (data.notas is string && data.notas.size() <= 500)) &&
+             data.obrigatoria is bool &&
+             data.atualizadoPorUid is string && data.atualizadoPorUid.size() >= 1 && data.atualizadoPorUid.size() <= 128;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['uid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidUserAccount(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserAccount(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /perfis/{perfilId} {
+        allow get: if isOwner(userId) && isValidId(perfilId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(perfilId) &&
+                         incoming().keys().hasAll(['userId', 'nome', 'infantil', 'cor', 'figura', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'nome', 'infantil', 'cor', 'figura', 'createdAt', 'updatedAt']) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidPerfil(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(perfilId) &&
+                         isValidPerfil(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().infantil == existing().infantil &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'cor', 'figura', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(perfilId) && existing().infantil == false;
+      }
+
+      match /progresso/{progressoId} {
+        allow get: if isOwner(userId) && isValidId(progressoId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(progressoId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'perfilId', 'tmdbId', 'kind', 'titulo',
+                           'temporada', 'episodio', 'segundo', 'duracao',
+                           'terminou', 'vistoEmMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'perfilId', 'tmdbId', 'kind', 'titulo',
+                           'poster', 'backdrop', 'temporada', 'episodio',
+                           'segundo', 'duracao', 'terminou', 'vistoEmMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidProgresso(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(progressoId) &&
+                         isValidProgresso(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().perfilId == existing().perfilId &&
+                         incoming().tmdbId == existing().tmdbId &&
+                         incoming().kind == existing().kind &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'titulo', 'poster', 'backdrop', 'temporada', 'episodio',
+                           'segundo', 'duracao', 'terminou', 'vistoEmMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(progressoId);
+      }
+    }
+
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+                       isValidId(configId) &&
+                       incoming().keys().hasAll([
+                         'versaoCodigo', 'versaoNome', 'urlApk',
+                         'obrigatoria', 'atualizadoPorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'versaoCodigo', 'versaoNome', 'urlApk', 'notas',
+                         'obrigatoria', 'atualizadoPorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().atualizadoPorUid == request.auth.uid &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidAppAtualizacao(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(configId) &&
+                       isValidAppAtualizacao(incoming()) &&
+                       incoming().atualizadoPorUid == request.auth.uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'versaoCodigo', 'versaoNome', 'urlApk', 'notas',
+                         'obrigatoria', 'atualizadoPorUid', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+    }
+  }
+}

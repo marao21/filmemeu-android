@@ -1,4 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="app_name">MovFlix</string>
+  <string name="update_badge">ATUALIZAÇÃO DISPONÍVEL</string>
+  <string name="update_title">Nova versão do MovFlix</string>
+  <string name="update_now">Atualizar agora</string>
+  <string name="update_later">Mais tarde</string>
+  <string name="update_required_note">Esta atualização é obrigatória para continuar usando o aplicativo.</string>
+  <string name="update_no_browser">Nenhum navegador encontrado neste aparelho. Acesse este link para baixar a atualização:</string>
+  <string name="admin_update_menu">Atualização</string>
+  <string name="admin_update_profiles">Publicar atualização</string>
+  <string name="admin_update_title">Gerenciar atualização do app</string>
+  <string name="admin_update_publish">Publicar atualização</string>
+  <string name="admin_update_close">Fechar</string>
+  <string name="admin_update_mandatory">Atualização obrigatória</string>
 </resources>
+

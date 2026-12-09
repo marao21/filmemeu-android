@@ -53,17 +53,18 @@ object Http {
     )
     .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
     .connectTimeout(10, TimeUnit.SECONDS)
-    .readTimeout(25, TimeUnit.SECONDS)
+    .readTimeout(15, TimeUnit.SECONDS)
     .retryOnConnectionFailure(true)
     .followRedirects(true)
     .followSslRedirects(true)
     .build()
 
-  /** Cliente rapido para testar espelhos de video sem travar por 25s em servidores lentos. */
+  /** Cliente rapido para testar espelhos de video sem travar em servidores lentos. */
   val clienteSonda: OkHttpClient = OkHttpClient.Builder()
     .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-    .connectTimeout(6, TimeUnit.SECONDS)
-    .readTimeout(8, TimeUnit.SECONDS)
+    .connectTimeout(7, TimeUnit.SECONDS)
+    .readTimeout(10, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(true)
     .followRedirects(true)
     .followSslRedirects(true)
     .build()
@@ -81,10 +82,10 @@ object Http {
     }
   }
 
-  /** Cabecalhos padrao de navegador para pedidos de video e playlists HLS. */
-  fun cabecalhosVideo(referer: String?): Map<String, String> {
+  /** Cabecalhos padrao de navegador para pedidos de video, playlists HLS e canais IPTV. */
+  fun cabecalhosVideo(referer: String?, userAgent: String? = null): Map<String, String> {
     val m = LinkedHashMap<String, String>()
-    m["User-Agent"] = UA
+    m["User-Agent"] = userAgent?.takeIf { it.isNotBlank() } ?: UA
     m["Accept"] = "*/*"
     m["Accept-Language"] = "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
     if (!referer.isNullOrBlank()) {
