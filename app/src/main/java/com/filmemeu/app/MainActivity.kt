@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
@@ -26,6 +28,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -49,25 +52,36 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.filmemeu.app.data.AnuncioSistema
 import com.filmemeu.app.data.Atualizacao
 import com.filmemeu.app.data.Conta
 import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.InfoAtualizacao
 import com.filmemeu.app.data.Item
+import com.filmemeu.app.data.PainelAdmin
+import com.filmemeu.app.data.SistemaConfig
 import com.filmemeu.app.player.AberturaMovFlix
 import com.filmemeu.app.player.PlayerActivity
+import com.filmemeu.app.ui.ABAS_PRINCIPAIS
+import com.filmemeu.app.ui.ABA_MINHA
+import com.filmemeu.app.ui.ABA_SHORTS
 import com.filmemeu.app.ui.Cor
+import com.filmemeu.app.ui.FaixaAvisoAdminManutencao
+import com.filmemeu.app.ui.ModalAnuncioPopup
 import com.filmemeu.app.ui.ModalAtualizacaoDisponivel
-import com.filmemeu.app.ui.ModalPublicarAtualizacao
+import com.filmemeu.app.ui.ModalPainelAdmin
 import com.filmemeu.app.ui.TelaCatalogo
 import com.filmemeu.app.ui.TelaDetalhe
 import com.filmemeu.app.ui.TelaLogin
+import com.filmemeu.app.ui.TelaManutencaoSistema
 import com.filmemeu.app.ui.TelaPerfis
 import com.filmemeu.app.ui.rememberEhTv
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -221,18 +235,44 @@ private fun Casa(
   )
   val uidAtualObservado = usuarioAtual?.uid
   val (versaoLocalCodigo, versaoLocalNome) = remember(ctx) { Atualizacao.versaoInstalada(ctx) }
-  val atualizacaoRemota by remember(uidAtualObservado, ctx) {
-    if (uidAtualObservado != null) Atualizacao.observar(ctx) else flowOf(null)
+  val instaladoEmMs = remember(ctx) { Atualizacao.instaladoEmMs(ctx) }
+  val atualizacaoFirestoreStream by remember(ctx) {
+    Atualizacao.observar(ctx)
   }.collectAsStateWithLifecycle(initialValue = null)
+  var atualizacaoFirestoreServidor by remember { mutableStateOf<InfoAtualizacao?>(null) }
+  val atualizacaoFirestore = remember(atualizacaoFirestoreStream, atualizacaoFirestoreServidor) {
+    val s = atualizacaoFirestoreStream
+    val p = atualizacaoFirestoreServidor
+    when {
+      s == null -> p
+      p == null -> s
+      s.atualizadoEmMs > p.atualizadoEmMs -> s
+      p.atualizadoEmMs > s.atualizadoEmMs -> p
+      p.versaoCodigo != s.versaoCodigo -> p
+      else -> s
+    }
+  }
+  var atualizacaoGitHub by remember { mutableStateOf<InfoAtualizacao?>(null) }
+  var versaoRealGitHub by remember { mutableStateOf<InfoAtualizacao?>(null) }
+  val atualizacaoRemota = remember(atualizacaoFirestore, atualizacaoGitHub, versaoRealGitHub) {
+    Atualizacao.escolherMaisNova(atualizacaoFirestore, atualizacaoGitHub, versaoRealGitHub)
+  }
 
   var onde by remember { mutableStateOf(if (Conta.entrou) Onde.PERFIS else Onde.ABRINDO) }
-  var modoConvidado by remember { mutableStateOf(false) }
   val pilhaDetalhe = remember { mutableStateListOf<Item>() }
   var aba by remember { mutableStateOf(0) }
   var buscaAberta by remember { mutableStateOf(false) }
   var sessaoCatalogo by remember { mutableStateOf(0) }
   var painelAdminAtualizacaoAberto by remember(uidAtualObservado) { mutableStateOf(false) }
-  var versaoAdiadaCodigo by remember(uidAtualObservado) { mutableStateOf<Long?>(null) }
+  var versaoAdiadaCodigo by remember { mutableStateOf<Long?>(null) }
+
+  val anunciosSistema by remember(ctx, uidAtualObservado) {
+    PainelAdmin.observarAnuncios(ctx)
+  }.collectAsStateWithLifecycle(initialValue = emptyList())
+  val sistemaConfig by remember(ctx, uidAtualObservado) {
+    PainelAdmin.observarSistemaConfig(ctx)
+  }.collectAsStateWithLifecycle(initialValue = SistemaConfig())
+  val popupsDispensados = remember(uidAtualObservado) { mutableStateListOf<String>() }
 
   // Controla a vinheta MovFlix -> M antes de entrar no Login, Perfis e Catalogo.
   var vinhetaAtiva by remember { mutableStateOf(true) }
@@ -242,16 +282,36 @@ private fun Casa(
   var perfisCarregando by remember { mutableStateOf(true) }
   var catalogoCarregando by remember { mutableStateOf(true) }
 
+  val podeAbrirPainelAdmin = Conta.ehAdmin && !ehTv
   val mostrarModalAtualizacao = !vinhetaAtiva &&
+    onde != Onde.ABRINDO &&
+    !(painelAdminAtualizacaoAberto && podeAbrirPainelAdmin) &&
+    atualizacaoRemota != null &&
+    atualizacaoRemota.versaoCodigo > versaoLocalCodigo &&
+    (atualizacaoRemota.obrigatoria || versaoAdiadaCodigo != atualizacaoRemota.versaoCodigo)
+
+  val emManutencaoBloqueado = sistemaConfig.manutencaoAtiva &&
+    !Conta.ehAdmin &&
     uidAtualObservado != null &&
     onde != Onde.ABRINDO &&
-    onde != Onde.LOGIN &&
-    !painelAdminAtualizacaoAberto &&
-    atualizacaoRemota != null &&
-    atualizacaoRemota!!.versaoCodigo > versaoLocalCodigo &&
-    (atualizacaoRemota!!.obrigatoria || versaoAdiadaCodigo != atualizacaoRemota!!.versaoCodigo)
+    onde != Onde.LOGIN
 
-  val overlayModalAtivo = vinhetaAtiva || painelAdminAtualizacaoAberto || mostrarModalAtualizacao
+  val anuncioPopupAtivo = remember(anunciosSistema, ehTv, popupsDispensados.size) {
+    PainelAdmin.filtrarAnunciosAtivos(anunciosSistema, ehTv, AnuncioSistema.TIPO_POPUP)
+      .firstOrNull { !popupsDispensados.contains(it.id) }
+  }
+  val mostrarPopupAnuncio = !vinhetaAtiva &&
+    !emManutencaoBloqueado &&
+    !(painelAdminAtualizacaoAberto && podeAbrirPainelAdmin) &&
+    !mostrarModalAtualizacao &&
+    (onde == Onde.PERFIS || onde == Onde.CATALOGO) &&
+    anuncioPopupAtivo != null
+
+  val overlayModalAtivo = vinhetaAtiva ||
+    emManutencaoBloqueado ||
+    (painelAdminAtualizacaoAberto && podeAbrirPainelAdmin) ||
+    mostrarModalAtualizacao ||
+    mostrarPopupAnuncio
 
   val vinhetaPronta = when (onde) {
     Onde.ABRINDO -> false
@@ -266,13 +326,7 @@ private fun Casa(
     if (!vinhetaAtiva) return@LaunchedEffect
     delay(4200)
     if (onde == Onde.ABRINDO) {
-      if (Conta.entrou) {
-        onde = Onde.PERFIS
-      } else {
-        Conta.entrarComoConvidado()
-        modoConvidado = true
-        onde = Onde.CATALOGO
-      }
+      onde = if (Conta.entrou) Onde.PERFIS else Onde.LOGIN
     }
     sessaoVerificada = true
     loginCarregando = false
@@ -283,10 +337,8 @@ private fun Casa(
   }
 
   // Se a sessao Firebase for encerrada enquanto o app estava em uma tela autenticada, volta ao Login.
-  LaunchedEffect(usuarioAtual, sessaoVerificada, modoConvidado) {
-    if (usuarioAtual != null && modoConvidado) {
-      modoConvidado = false
-    } else if (sessaoVerificada && usuarioAtual == null && !modoConvidado && onde != Onde.LOGIN && onde != Onde.ABRINDO) {
+  LaunchedEffect(usuarioAtual, sessaoVerificada) {
+    if (sessaoVerificada && usuarioAtual == null && onde != Onde.LOGIN && onde != Onde.ABRINDO) {
       Conta.perfil = null
       pilhaDetalhe.clear()
       vinhetaAtiva = false
@@ -296,7 +348,7 @@ private fun Casa(
 
   /*
    * Verifica sessao Firebase existente ou tenta login silencioso com Google ao abrir (com timeout curto).
-   * Se nao houver conta Google no aparelho, abre direto no catalogo em modo local por enquanto.
+   * Sem conta Google autenticada, direciona obrigatoriamente para a tela de login.
    */
   LaunchedEffect(Unit) {
     val logado = if (Conta.entrou) {
@@ -308,7 +360,6 @@ private fun Casa(
     }
     sessaoVerificada = true
     if (logado && Conta.entrou) {
-      modoConvidado = false
       perfisCarregando = true
       onde = Onde.PERFIS
       kotlinx.coroutines.coroutineScope {
@@ -316,19 +367,16 @@ private fun Casa(
         launch { runCatching { com.filmemeu.app.data.Tmdb.preaquecer(infantil = false) } }
       }
     } else {
-      Conta.entrarComoConvidado()
-      modoConvidado = true
-      aba = 0
-      buscaAberta = false
-      catalogoCarregando = true
-      onde = Onde.CATALOGO
+      loginCarregando = false
+      perfisCarregando = false
+      catalogoCarregando = false
+      onde = Onde.LOGIN
       runCatching { com.filmemeu.app.data.Tmdb.preaquecer(infantil = false) }
     }
   }
 
   fun sairDaConta() {
     escopo.launch {
-      modoConvidado = false
       if (Conta.entrou) {
         Conta.sairSuspenso(ctx)
       } else {
@@ -363,6 +411,58 @@ private fun Casa(
   }
 
   var resumeTick by remember { mutableIntStateOf(0) }
+  LaunchedEffect(lifecycleOwner, versaoLocalCodigo, instaladoEmMs) {
+    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      while (true) {
+        val consultaGitHub = runCatching {
+          Atualizacao.consultarGitHubCompleto(
+            versaoLocalCodigo = versaoLocalCodigo,
+            instaladoEmMs = instaladoEmMs
+          )
+        }.getOrNull()
+        if (consultaGitHub != null && (consultaGitHub.versaoRealRepo != null || consultaGitHub.infoDisponivel != null)) {
+          atualizacaoGitHub = consultaGitHub.infoDisponivel
+          if (consultaGitHub.versaoRealRepo != null) {
+            versaoRealGitHub = consultaGitHub.versaoRealRepo
+          }
+        }
+        val remotaFs = runCatching {
+          Atualizacao.buscar(ctx, forcarServidor = true)
+        }.getOrNull()
+        if (remotaFs != null) {
+          atualizacaoFirestoreServidor = remotaFs
+        }
+        delay(30_000L)
+      }
+    }
+  }
+  LaunchedEffect(resumeTick) {
+    if (resumeTick <= 0) return@LaunchedEffect
+    val consultaGitHub = runCatching {
+      Atualizacao.consultarGitHubCompleto(
+        versaoLocalCodigo = versaoLocalCodigo,
+        instaladoEmMs = instaladoEmMs
+      )
+    }.getOrNull()
+    if (consultaGitHub != null && (consultaGitHub.versaoRealRepo != null || consultaGitHub.infoDisponivel != null)) {
+      atualizacaoGitHub = consultaGitHub.infoDisponivel
+      if (consultaGitHub.versaoRealRepo != null) {
+        versaoRealGitHub = consultaGitHub.versaoRealRepo
+      }
+    }
+    val remotaFs = runCatching {
+      Atualizacao.buscar(ctx, forcarServidor = true)
+    }.getOrNull()
+    if (remotaFs != null) {
+      atualizacaoFirestoreServidor = remotaFs
+    }
+  }
+  LaunchedEffect(versaoRealGitHub, atualizacaoFirestore, uidAtualObservado) {
+    val ghReal = versaoRealGitHub ?: return@LaunchedEffect
+    if (uidAtualObservado != null && Conta.ehAdmin) {
+      Atualizacao.sincronizarGitHubComFirestoreSeNecessario(ctx, ghReal, atualizacaoFirestore)
+    }
+  }
   var raizTemFoco by remember { mutableStateOf(false) }
   var recuperarFocoLogin by remember { mutableStateOf<(() -> Unit)?>(null) }
   var recuperarFocoPerfis by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -380,10 +480,54 @@ private fun Casa(
     }
   }
 
+  val telaAtualLabel = remember(onde, aba, buscaAberta, pilhaDetalhe.size) {
+    when (onde) {
+      Onde.ABRINDO -> "Abrindo"
+      Onde.LOGIN -> "Login"
+      Onde.PERFIS -> "Perfis"
+      Onde.DETALHE -> pilhaDetalhe.lastOrNull()?.titulo?.let { "Detalhe: $it" } ?: "Detalhe"
+      Onde.CATALOGO -> when {
+        buscaAberta -> "Busca"
+        aba == ABA_MINHA -> "Minha MovFlix"
+        aba == ABA_SHORTS -> "Catálogo"
+        aba in ABAS_PRINCIPAIS.indices -> ABAS_PRINCIPAIS[aba]
+        else -> "Início"
+      }
+    }.take(60)
+  }
+  val telaAtualLatest by rememberUpdatedState(telaAtualLabel)
+
+  LaunchedEffect(lifecycleOwner, uidAtualObservado, telaAtualLabel) {
+    val uid = uidAtualObservado ?: return@LaunchedEffect
+    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      while (true) {
+        if (Conta.usuarioId == uid) {
+          runCatching { Conta.atualizarPresenca(ctx, online = true, telaAtual = telaAtualLabel) }
+        }
+        delay(45_000L)
+      }
+    }
+  }
+
   DisposableEffect(lifecycleOwner) {
     val obs = LifecycleEventObserver { _, evento ->
-      if (evento == Lifecycle.Event.ON_RESUME) {
-        resumeTick++
+      when (evento) {
+        Lifecycle.Event.ON_RESUME -> {
+          resumeTick++
+          if (Conta.entrou) {
+            escopo.launch {
+              runCatching { Conta.atualizarPresenca(ctx, online = true, telaAtual = telaAtualLatest) }
+            }
+          }
+        }
+        Lifecycle.Event.ON_STOP -> {
+          if (Conta.entrou) {
+            CoroutineScope(NonCancellable).launch {
+              runCatching { Conta.atualizarPresenca(ctx, online = false, telaAtual = telaAtualLatest) }
+            }
+          }
+        }
+        else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(obs)
@@ -432,7 +576,7 @@ private fun Casa(
       .windowInsetsPadding(WindowInsets.safeDrawing)
       .onFocusChanged { raizTemFoco = it.hasFocus }
       .onPreviewKeyEvent { ev ->
-        if (ehTv && ev.type == KeyEventType.KeyDown &&
+        if (ev.type == KeyEventType.KeyDown &&
           (ev.key == Key.DirectionUp ||
             ev.key == Key.DirectionDown ||
             ev.key == Key.DirectionLeft ||
@@ -456,10 +600,9 @@ private fun Casa(
         .onPreviewKeyEvent { overlayModalAtivo }
     ) {
       val uidAtual = usuarioAtual?.uid
-      val chaveSessao = uidAtual ?: "convidado"
       if (onde == Onde.ABRINDO) {
         Box(Modifier.fillMaxSize().background(Color(0xFF040812)))
-      } else if (onde == Onde.LOGIN || (uidAtual == null && !modoConvidado)) {
+      } else if (onde == Onde.LOGIN || uidAtual == null) {
         TelaLogin(
           aoRegistrarRecuperarFoco = { recuperarFocoLogin = it },
           aoMudarCarregando = { carregando ->
@@ -474,7 +617,6 @@ private fun Casa(
             }
           },
           aoEntrar = {
-            modoConvidado = false
             pilhaDetalhe.clear()
             sessaoCatalogo++
             perfisCarregando = true
@@ -484,22 +626,10 @@ private fun Casa(
               vinhetaAtiva = true
             }
             onde = Onde.PERFIS
-          },
-          aoContinuarSemLogin = {
-            Conta.entrarComoConvidado()
-            modoConvidado = true
-            aba = 0
-            buscaAberta = false
-            pilhaDetalhe.clear()
-            sessaoCatalogo++
-            catalogoCarregando = true
-            loginCarregando = false
-            vinhetaAtiva = false
-            onde = Onde.CATALOGO
           }
         )
       } else {
-        key(chaveSessao) {
+        key(uidAtual) {
           when (onde) {
             Onde.ABRINDO, Onde.LOGIN -> Unit
 
@@ -590,7 +720,9 @@ private fun Casa(
                     onde = Onde.PERFIS
                   },
                   aoSair = { sairDaConta() },
-                  aoAbrirAtualizacao = { painelAdminAtualizacaoAberto = true }
+                  aoAbrirAtualizacao = { painelAdminAtualizacaoAberto = true },
+                  anuncios = anunciosSistema,
+                  sistemaConfig = sistemaConfig
                 )
               }
 
@@ -660,6 +792,30 @@ private fun Casa(
       }
     }
 
+    if (sistemaConfig.manutencaoAtiva && podeAbrirPainelAdmin && !vinhetaAtiva && uidAtualObservado != null) {
+      Column(Modifier.fillMaxSize()) {
+        FaixaAvisoAdminManutencao { painelAdminAtualizacaoAberto = true }
+        Spacer(Modifier.weight(1f))
+      }
+    }
+
+    if (emManutencaoBloqueado) {
+      TelaManutencaoSistema(
+        mensagem = sistemaConfig.manutencaoMensagem,
+        aoSair = { sairDaConta() }
+      )
+    }
+
+    if (mostrarPopupAnuncio && anuncioPopupAtivo != null) {
+      ModalAnuncioPopup(
+        anuncio = anuncioPopupAtivo,
+        aoFechar = {
+          popupsDispensados.add(anuncioPopupAtivo.id)
+          if (ehTv) recuperarFocoDaTelaAtual()
+        }
+      )
+    }
+
     if (mostrarModalAtualizacao) {
       val info = atualizacaoRemota!!
       ModalAtualizacaoDisponivel(
@@ -673,9 +829,9 @@ private fun Casa(
       )
     }
 
-    if (painelAdminAtualizacaoAberto && Conta.ehAdmin) {
-      ModalPublicarAtualizacao(
-        atualizacaoPublicada = atualizacaoRemota,
+    if (painelAdminAtualizacaoAberto && podeAbrirPainelAdmin) {
+      ModalPainelAdmin(
+        atualizacaoPublicada = atualizacaoFirestore,
         aoFechar = {
           painelAdminAtualizacaoAberto = false
           if (ehTv) recuperarFocoDaTelaAtual()

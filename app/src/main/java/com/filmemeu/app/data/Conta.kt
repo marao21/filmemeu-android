@@ -1,8 +1,12 @@
 package com.filmemeu.app.data
 
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -42,30 +46,6 @@ sealed class ResultadoLoginGoogle {
 object Conta {
 
   const val EMAIL_ADMIN = "kellyzauso@gmail.com"
-
-  val PERFIL_CONVIDADO = Perfil(
-    id = "sozinho",
-    nome = "Visitante",
-    infantil = false,
-    cor = "#38bdf8",
-    figura = "sorriso"
-  )
-
-  val PERFIL_INFANTIL_LOCAL = Perfil(
-    id = "infantil_local",
-    nome = "Infantil",
-    infantil = true,
-    cor = "#f59e0b",
-    figura = "sorriso"
-  )
-
-  fun perfisLocais(): List<Perfil> = listOf(PERFIL_CONVIDADO, PERFIL_INFANTIL_LOCAL)
-
-  fun entrarComoConvidado() {
-    if (perfil == null) {
-      perfil = PERFIL_CONVIDADO
-    }
-  }
 
   /** O perfil escolhido na tela "Quem vai assistir?". */
   var perfil: Perfil? = null
@@ -206,10 +186,42 @@ object Conta {
     }
   }
 
+  fun ehDispositivoTv(ctx: Context): Boolean = runCatching {
+    val pm = ctx.packageManager
+    val uiMode = ctx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+    val modoTv = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    val leanback = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    val semToque = !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    val semTelefonia = !pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY) &&
+      ctx.resources.configuration.navigation == Configuration.NAVIGATION_DPAD
+    modoTv || leanback || semToque || semTelefonia
+  }.getOrDefault(false)
+
+  fun tipoDispositivo(ctx: Context): String = if (ehDispositivoTv(ctx)) "TV Box" else "Smartphone"
+
+  fun modeloDispositivo(): String {
+    val fabricante = Build.MANUFACTURER?.trim().orEmpty()
+    val modelo = Build.MODEL?.trim().orEmpty()
+    val combinado = when {
+      fabricante.isEmpty() -> modelo
+      modelo.startsWith(fabricante, ignoreCase = true) -> modelo
+      else -> "$fabricante $modelo"
+    }.trim()
+    return combinado.ifEmpty { "Android" }.take(80)
+  }
+
+  fun versaoAppResumo(ctx: Context): String {
+    val (codigo, nome) = Atualizacao.versaoInstalada(ctx)
+    return "v$nome ($codigo)".take(30)
+  }
+
   /**
-   * Cria ou atualiza o documento raiz `/users/{uid}` preservando `createdAt`.
+   * Cria ou atualiza o documento raiz `/users/{uid}` preservando `createdAt` e gravando telemetria de presenca.
    */
-  suspend fun sincronizarUsuarioNoFirestore(ctx: Context) {
+  suspend fun sincronizarUsuarioNoFirestore(
+    ctx: Context,
+    telaAtual: String = "Início"
+  ) {
     val user = Firebase.auth.currentUser ?: return
     val uid = user.uid
     val path = "users/$uid"
@@ -223,12 +235,23 @@ object Conta {
 
     val displayName = user.displayName?.trim()?.take(100)
     val emailLimpo = user.email?.trim()?.take(200)
+    val agoraMs = System.currentTimeMillis()
+    val dispositivo = tipoDispositivo(ctx).take(30)
+    val modelo = modeloDispositivo().take(80)
+    val versaoApp = versaoAppResumo(ctx).take(30)
+    val telaLimpa = telaAtual.trim().ifEmpty { "Início" }.take(60)
 
     if (!existente.exists()) {
       val payload = buildMap<String, Any> {
         put("uid", uid)
         if (!displayName.isNullOrEmpty()) put("displayName", displayName)
         if (!emailLimpo.isNullOrEmpty()) put("email", emailLimpo)
+        put("online", true)
+        put("lastSeenMs", agoraMs)
+        put("dispositivo", dispositivo)
+        put("modelo", modelo)
+        put("versaoApp", versaoApp)
+        put("telaAtual", telaLimpa)
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
       }
@@ -241,6 +264,12 @@ object Conta {
       val updates = buildMap<String, Any> {
         if (!displayName.isNullOrEmpty()) put("displayName", displayName)
         if (!emailLimpo.isNullOrEmpty()) put("email", emailLimpo)
+        put("online", true)
+        put("lastSeenMs", agoraMs)
+        put("dispositivo", dispositivo)
+        put("modelo", modelo)
+        put("versaoApp", versaoApp)
+        put("telaAtual", telaLimpa)
         put("updatedAt", FieldValue.serverTimestamp())
       }
       try {
@@ -251,9 +280,49 @@ object Conta {
     }
   }
 
+  /**
+   * Atualiza status online/offline e tela atual do usuario autenticado em `/users/{uid}`.
+   */
+  suspend fun atualizarPresenca(
+    ctx: Context,
+    online: Boolean,
+    telaAtual: String? = null
+  ) {
+    val user = Firebase.auth.currentUser ?: return
+    val uid = user.uid
+    val path = "users/$uid"
+    val docRef = firestoreDb(ctx).collection("users").document(uid)
+    val agoraMs = System.currentTimeMillis()
+    val dispositivo = tipoDispositivo(ctx).take(30)
+    val modelo = modeloDispositivo().take(80)
+    val versaoApp = versaoAppResumo(ctx).take(30)
+    val telaLimpa = telaAtual?.trim()?.takeIf { it.isNotEmpty() }?.take(60)
+
+    runCatching {
+      val updates = buildMap<String, Any> {
+        put("online", online)
+        put("lastSeenMs", agoraMs)
+        put("dispositivo", dispositivo)
+        put("modelo", modelo)
+        put("versaoApp", versaoApp)
+        if (telaLimpa != null) put("telaAtual", telaLimpa)
+        put("updatedAt", FieldValue.serverTimestamp())
+      }
+      docRef.update(updates).await()
+    }.onFailure {
+      // Se o documento ainda nao existia ao tentar update (apenas quando ficar online), sincroniza do zero.
+      if (online) {
+        runCatching { sincronizarUsuarioNoFirestore(ctx, telaLimpa ?: "Início") }
+      } else {
+        Log.w("Auth", "Presence offline update skipped for $path", it)
+      }
+    }
+  }
+
   suspend fun sairSuspenso(ctx: Context) {
     perfil = null
     withContext(NonCancellable) {
+      runCatching { atualizarPresenca(ctx, online = false, telaAtual = "Desconectado") }
       try {
         CredentialManager.create(ctx).clearCredentialState(ClearCredentialStateRequest())
       } catch (e: Exception) {
@@ -266,7 +335,7 @@ object Conta {
   /* ----- os perfis ----- */
 
   suspend fun listarPerfis(ctx: Context): List<Perfil> {
-    if (!entrou) return perfisLocais()
+    if (!entrou) return emptyList()
     val uid = usuarioId ?: return emptyList()
     val path = "users/$uid/perfis"
     val snap = try {
@@ -304,7 +373,7 @@ object Conta {
    * Toda conta tem o perfil do dono e o perfil infantil por padrao.
    */
   suspend fun garantirPerfis(ctx: Context): List<Perfil> {
-    if (!entrou) return perfisLocais()
+    if (!entrou) return emptyList()
     val uid = usuarioId ?: return emptyList()
     runCatching { sincronizarUsuarioNoFirestore(ctx) }
 

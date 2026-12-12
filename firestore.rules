@@ -35,7 +35,13 @@ service cloud.firestore {
     function isValidUserAccount(data) {
       return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
              (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
-             (!('email' in data) || (data.email is string && data.email.size() <= 200));
+             (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+             (!('online' in data) || data.online is bool) &&
+             (!('lastSeenMs' in data) || (data.lastSeenMs is int && data.lastSeenMs >= 0)) &&
+             (!('dispositivo' in data) || (data.dispositivo is string && data.dispositivo.size() <= 30)) &&
+             (!('modelo' in data) || (data.modelo is string && data.modelo.size() <= 80)) &&
+             (!('versaoApp' in data) || (data.versaoApp is string && data.versaoApp.size() <= 30)) &&
+             (!('telaAtual' in data) || (data.telaAtual is string && data.telaAtual.size() <= 60));
     }
 
     function isValidPerfil(data) {
@@ -62,6 +68,29 @@ service cloud.firestore {
              data.vistoEmMs is int && data.vistoEmMs >= 0;
     }
 
+    function isValidFavorito(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.perfilId) &&
+             data.tmdbId is int && data.tmdbId > 0 &&
+             data.kind in ['filme', 'serie', 'anime'] &&
+             data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 200 &&
+             (!('poster' in data) || (data.poster is string && data.poster.size() <= 500)) &&
+             (!('backdrop' in data) || (data.backdrop is string && data.backdrop.size() <= 500)) &&
+             (!('ano' in data) || (data.ano is int && data.ano >= 1800 && data.ano <= 2200)) &&
+             (!('nota' in data) || (data.nota is number && data.nota >= 0 && data.nota <= 10)) &&
+             (!('sinopse' in data) || (data.sinopse is string && data.sinopse.size() <= 2000)) &&
+             data.salvoEmMs is int && data.salvoEmMs >= 0;
+    }
+
+    function isValidFavoritoTv(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.perfilId) &&
+             data.url is string && data.url.size() >= 8 && data.url.size() <= 1000 &&
+             data.url.matches('^https?://.+') &&
+             (!('nome' in data) || (data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 120)) &&
+             data.salvoEmMs is int && data.salvoEmMs >= 0;
+    }
+
     function isValidAppAtualizacao(data) {
       return data.versaoCodigo is int && data.versaoCodigo >= 1 && data.versaoCodigo <= 1000000 &&
              data.versaoNome is string && data.versaoNome.size() >= 1 && data.versaoNome.size() <= 30 &&
@@ -72,14 +101,77 @@ service cloud.firestore {
              data.atualizadoPorUid is string && data.atualizadoPorUid.size() >= 1 && data.atualizadoPorUid.size() <= 128;
     }
 
+    function isValidIptvEntry(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['chave', 'rotulo', 'url']) &&
+             entry.keys().hasOnly(['chave', 'rotulo', 'url']) &&
+             entry.chave is string && entry.chave.size() >= 1 && entry.chave.size() <= 80 &&
+             entry.rotulo is string && entry.rotulo.size() >= 1 && entry.rotulo.size() <= 40 &&
+             entry.url is string && entry.url.size() >= 8 && entry.url.size() <= 500 &&
+             entry.url.matches('^https?://.+');
+    }
+
+    function isValidIptvConfig(data) {
+      return data.custom is list &&
+             data.custom.size() <= 30 &&
+             (data.custom.size() == 0 || isValidIptvEntry(data.custom[0])) &&
+             data.ocultas is list &&
+             data.ocultas.size() <= 20 &&
+             (data.ocultas.size() == 0 || (data.ocultas[0] is string && data.ocultas[0].size() >= 1 && data.ocultas[0].size() <= 40)) &&
+             data.atualizadoPorUid is string && data.atualizadoPorUid.size() >= 1 && data.atualizadoPorUid.size() <= 128;
+    }
+
+    function isValidAnuncioEntry(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['id', 'ativo', 'tipo', 'titulo', 'mensagem', 'destino']) &&
+             entry.keys().hasOnly([
+               'id', 'ativo', 'tipo', 'titulo', 'mensagem',
+               'imagemUrl', 'videoUrl', 'botaoTexto', 'linkUrl',
+               'destino', 'intervaloSegundos', 'intervaloAleatorio',
+               'pularAposSegundos', 'criadoEmMs'
+             ]) &&
+             entry.id is string && entry.id.size() >= 1 && entry.id.size() <= 64 &&
+             entry.ativo is bool &&
+             entry.tipo in ['banner', 'popup', 'tv_rodape', 'player_video', 'tv_pausa'] &&
+             entry.titulo is string && entry.titulo.size() >= 1 && entry.titulo.size() <= 80 &&
+             entry.mensagem is string && entry.mensagem.size() >= 1 && entry.mensagem.size() <= 400 &&
+             entry.destino in ['todos', 'celular', 'tv'] &&
+             (!('imagemUrl' in entry) || (entry.imagemUrl is string && entry.imagemUrl.size() <= 500 && entry.imagemUrl.matches('^https?://.+'))) &&
+             (!('videoUrl' in entry) || (entry.videoUrl is string && entry.videoUrl.size() <= 500 && entry.videoUrl.matches('^https?://.+'))) &&
+             (!('botaoTexto' in entry) || (entry.botaoTexto is string && entry.botaoTexto.size() >= 1 && entry.botaoTexto.size() <= 40)) &&
+             (!('linkUrl' in entry) || (entry.linkUrl is string && entry.linkUrl.size() <= 500 && entry.linkUrl.matches('^https?://.+'))) &&
+             (!('intervaloSegundos' in entry) || (entry.intervaloSegundos is int && entry.intervaloSegundos >= 0 && entry.intervaloSegundos <= 86400)) &&
+             (!('intervaloAleatorio' in entry) || entry.intervaloAleatorio is bool) &&
+             (!('pularAposSegundos' in entry) || (entry.pularAposSegundos is int && entry.pularAposSegundos >= 0 && entry.pularAposSegundos <= 120)) &&
+             (!('criadoEmMs' in entry) || (entry.criadoEmMs is int && entry.criadoEmMs >= 0));
+    }
+
+    function isValidAnunciosConfig(data) {
+      return data.anuncios is list &&
+             data.anuncios.size() <= 50 &&
+             (data.anuncios.size() == 0 || isValidAnuncioEntry(data.anuncios[0])) &&
+             data.atualizadoPorUid is string && data.atualizadoPorUid.size() >= 1 && data.atualizadoPorUid.size() <= 128;
+    }
+
+    function isValidSistemaConfig(data) {
+      return data.manutencaoAtiva is bool &&
+             data.manutencaoMensagem is string && data.manutencaoMensagem.size() <= 400 &&
+             data.tvAoVivoAtiva is bool &&
+             data.atualizadoPorUid is string && data.atualizadoPorUid.size() >= 1 && data.atualizadoPorUid.size() <= 128;
+    }
+
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['uid', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'displayName', 'email', 'online', 'lastSeenMs',
+                         'dispositivo', 'modelo', 'versaoApp', 'telaAtual',
+                         'createdAt', 'updatedAt'
+                       ]) &&
                        incoming().uid == request.auth.uid &&
                        incoming().createdAt is timestamp &&
                        incoming().createdAt <= request.time &&
@@ -94,7 +186,10 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp &&
                        incoming().updatedAt <= request.time &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'online', 'lastSeenMs',
+                         'dispositivo', 'modelo', 'versaoApp', 'telaAtual', 'updatedAt'
+                       ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
@@ -167,40 +262,163 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) && isValidId(progressoId);
       }
+
+      match /favoritos/{favoritoId} {
+        allow get: if isOwner(userId) && isValidId(favoritoId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(favoritoId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'perfilId', 'tmdbId', 'kind', 'titulo',
+                           'salvoEmMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'perfilId', 'tmdbId', 'kind', 'titulo',
+                           'poster', 'backdrop', 'ano', 'nota', 'sinopse',
+                           'salvoEmMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidFavorito(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(favoritoId) &&
+                         isValidFavorito(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().perfilId == existing().perfilId &&
+                         incoming().tmdbId == existing().tmdbId &&
+                         incoming().kind == existing().kind &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'titulo', 'poster', 'backdrop', 'ano', 'nota', 'sinopse',
+                           'salvoEmMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(favoritoId);
+      }
+
+      match /favoritos_tv/{favTvId} {
+        allow get: if isOwner(userId) && isValidId(favTvId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(favTvId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'perfilId', 'url', 'salvoEmMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'perfilId', 'url', 'nome', 'salvoEmMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidFavoritoTv(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(favTvId) &&
+                         isValidFavoritoTv(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().perfilId == existing().perfilId &&
+                         incoming().url == existing().url &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'nome', 'salvoEmMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(favTvId);
+      }
     }
 
     match /app_config/{configId} {
-      allow get: if isSignedIn() && isValidId(configId);
+      allow get: if (configId == 'atualizacao' || isSignedIn()) && isValidId(configId);
       allow list: if false;
 
       allow create: if isAdmin() &&
                        isValidId(configId) &&
-                       incoming().keys().hasAll([
-                         'versaoCodigo', 'versaoNome', 'urlApk',
-                         'obrigatoria', 'atualizadoPorUid', 'createdAt', 'updatedAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'versaoCodigo', 'versaoNome', 'urlApk', 'notas',
-                         'obrigatoria', 'atualizadoPorUid', 'createdAt', 'updatedAt'
-                       ]) &&
                        incoming().atualizadoPorUid == request.auth.uid &&
                        incoming().createdAt is timestamp &&
                        incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp &&
                        incoming().updatedAt <= request.time &&
-                       isValidAppAtualizacao(incoming());
+                       (
+                         (configId == 'atualizacao' &&
+                          incoming().keys().hasAll([
+                            'versaoCodigo', 'versaoNome', 'urlApk',
+                            'obrigatoria', 'atualizadoPorUid', 'createdAt', 'updatedAt'
+                          ]) &&
+                          incoming().keys().hasOnly([
+                            'versaoCodigo', 'versaoNome', 'urlApk', 'notas',
+                            'obrigatoria', 'atualizadoPorUid', 'createdAt', 'updatedAt'
+                          ]) &&
+                          isValidAppAtualizacao(incoming())) ||
+                         (configId == 'iptv_listas' &&
+                          incoming().keys().hasAll([
+                            'custom', 'ocultas', 'atualizadoPorUid', 'createdAt', 'updatedAt'
+                          ]) &&
+                          incoming().keys().hasOnly([
+                            'custom', 'ocultas', 'atualizadoPorUid', 'createdAt', 'updatedAt'
+                          ]) &&
+                          isValidIptvConfig(incoming())) ||
+                         (configId == 'sistema_anuncio' &&
+                          incoming().keys().hasAll([
+                            'anuncios', 'atualizadoPorUid', 'createdAt', 'updatedAt'
+                          ]) &&
+                          incoming().keys().hasOnly([
+                            'anuncios', 'atualizadoPorUid', 'createdAt', 'updatedAt'
+                          ]) &&
+                          isValidAnunciosConfig(incoming())) ||
+                         (configId == 'sistema_config' &&
+                          incoming().keys().hasAll([
+                            'manutencaoAtiva', 'manutencaoMensagem', 'tvAoVivoAtiva',
+                            'atualizadoPorUid', 'createdAt', 'updatedAt'
+                          ]) &&
+                          incoming().keys().hasOnly([
+                            'manutencaoAtiva', 'manutencaoMensagem', 'tvAoVivoAtiva',
+                            'atualizadoPorUid', 'createdAt', 'updatedAt'
+                          ]) &&
+                          isValidSistemaConfig(incoming()))
+                       );
 
       allow update: if isAdmin() &&
                        isValidId(configId) &&
-                       isValidAppAtualizacao(incoming()) &&
                        incoming().atualizadoPorUid == request.auth.uid &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp &&
                        incoming().updatedAt <= request.time &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'versaoCodigo', 'versaoNome', 'urlApk', 'notas',
-                         'obrigatoria', 'atualizadoPorUid', 'updatedAt'
-                       ]);
+                       (
+                         (configId == 'atualizacao' &&
+                          isValidAppAtualizacao(incoming()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'versaoCodigo', 'versaoNome', 'urlApk', 'notas',
+                            'obrigatoria', 'atualizadoPorUid', 'updatedAt'
+                          ])) ||
+                         (configId == 'iptv_listas' &&
+                          isValidIptvConfig(incoming()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'custom', 'ocultas', 'atualizadoPorUid', 'updatedAt'
+                          ])) ||
+                         (configId == 'sistema_anuncio' &&
+                          isValidAnunciosConfig(incoming()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'anuncios', 'atualizadoPorUid', 'updatedAt'
+                          ])) ||
+                         (configId == 'sistema_config' &&
+                          isValidSistemaConfig(incoming()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'manutencaoAtiva', 'manutencaoMensagem', 'tvAoVivoAtiva',
+                            'atualizadoPorUid', 'updatedAt'
+                          ]))
+                       );
 
       allow delete: if false;
     }

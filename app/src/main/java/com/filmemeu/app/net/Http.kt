@@ -82,15 +82,26 @@ object Http {
     }
   }
 
+  private fun sanitizarCabecalho(valor: String?): String? {
+    if (valor.isNullOrBlank()) return null
+    val limpo = buildString(valor.length) {
+      for (c in valor.trim()) {
+        if (c >= '\u0020' && c <= '\u007E') append(c)
+      }
+    }.trim()
+    return limpo.takeIf { it.isNotEmpty() }
+  }
+
   /** Cabecalhos padrao de navegador para pedidos de video, playlists HLS e canais IPTV. */
   fun cabecalhosVideo(referer: String?, userAgent: String? = null): Map<String, String> {
     val m = LinkedHashMap<String, String>()
-    m["User-Agent"] = userAgent?.takeIf { it.isNotBlank() } ?: UA
+    m["User-Agent"] = sanitizarCabecalho(userAgent) ?: UA
     m["Accept"] = "*/*"
     m["Accept-Language"] = "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
-    if (!referer.isNullOrBlank()) {
-      m["Referer"] = referer
-      originDe(referer)?.let { m["Origin"] = it }
+    val refLimpo = sanitizarCabecalho(referer)
+    if (refLimpo != null) {
+      m["Referer"] = refLimpo
+      originDe(refLimpo)?.let { m["Origin"] = it }
     }
     return m
   }

@@ -64,6 +64,8 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +73,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -117,6 +121,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -133,20 +138,23 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.filmemeu.app.data.AnuncioSistema
 import com.filmemeu.app.data.ClassificacaoIndicativa
 import com.filmemeu.app.data.EstiloLegenda
 import com.filmemeu.app.data.Fonte
 import com.filmemeu.app.data.Fontes
 import com.filmemeu.app.data.Guardados
+import com.filmemeu.app.data.Iptv
 import com.filmemeu.app.data.LegendaOpcao
 import com.filmemeu.app.data.Legendas
 import com.filmemeu.app.data.Marca
+import com.filmemeu.app.data.PainelAdmin
 import com.filmemeu.app.data.PreferenciasLegenda
 import com.filmemeu.app.data.Progresso
+import com.filmemeu.app.data.StreamCanalTv
 import com.filmemeu.app.data.TamanhoLegenda
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
@@ -166,6 +174,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URI
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicReference
@@ -227,6 +237,39 @@ class PlayerActivity : ComponentActivity() {
     private const val AO_VIVO = "ao_vivo"
     private const val USER_AGENT = "user_agent"
     private const val CATEGORIA_CANAL = "categoria_canal"
+    private const val ALTERNATIVAS_TV = "alternativas_tv"
+    private const val CANAL_INDICE = "canal_indice"
+
+    private fun parseAlternativasTv(
+      raw: String?,
+      urlPrincipal: String?,
+      refererPrincipal: String?,
+      userAgentPrincipal: String?
+    ): List<StreamCanalTv> {
+      val vistos = LinkedHashSet<String>()
+      val saida = ArrayList<StreamCanalTv>()
+      fun adicionar(url: String?, referer: String?, ua: String?) {
+        val limpa = url?.trim().orEmpty()
+        if (limpa.isNotEmpty() && vistos.add(limpa)) {
+          saida.add(StreamCanalTv(limpa, referer?.takeIf { it.isNotBlank() }, ua?.takeIf { it.isNotBlank() }))
+        }
+      }
+      adicionar(urlPrincipal, refererPrincipal, userAgentPrincipal)
+      if (!raw.isNullOrBlank()) {
+        runCatching {
+          val arr = JSONArray(raw)
+          for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            adicionar(
+              url = obj.optString("u"),
+              referer = obj.optString("r"),
+              ua = obj.optString("ua")
+            )
+          }
+        }
+      }
+      return saida
+    }
 
     fun abrir(
       ctx: Context,
@@ -243,7 +286,9 @@ class PlayerActivity : ComponentActivity() {
       iniciarDoInicio: Boolean = false,
       aoVivo: Boolean = false,
       userAgent: String? = null,
-      categoriaCanal: String? = null
+      categoriaCanal: String? = null,
+      alternativasTv: List<StreamCanalTv> = emptyList(),
+      canalIndice: Int = 0
     ) {
       val i = Intent(ctx, PlayerActivity::class.java)
       if (!url.isNullOrBlank()) i.putExtra(URL, url)
@@ -260,6 +305,21 @@ class PlayerActivity : ComponentActivity() {
       i.putExtra(AO_VIVO, aoVivo)
       if (!userAgent.isNullOrBlank()) i.putExtra(USER_AGENT, userAgent)
       if (!categoriaCanal.isNullOrBlank()) i.putExtra(CATEGORIA_CANAL, categoriaCanal)
+      i.putExtra(CANAL_INDICE, canalIndice)
+      if (alternativasTv.isNotEmpty()) {
+        val arr = JSONArray()
+        alternativasTv.take(20).forEach { s ->
+          arr.put(
+            JSONObject()
+              .put("u", s.url)
+              .apply {
+                if (!s.referer.isNullOrBlank()) put("r", s.referer)
+                if (!s.userAgent.isNullOrBlank()) put("ua", s.userAgent)
+              }
+          )
+        }
+        i.putExtra(ALTERNATIVAS_TV, arr.toString())
+      }
       ctx.startActivity(i)
     }
   }
@@ -287,6 +347,12 @@ class PlayerActivity : ComponentActivity() {
     val aoVivo = intent.getBooleanExtra(AO_VIVO, false)
     val userAgent = intent.getStringExtra(USER_AGENT)
     val categoriaCanal = intent.getStringExtra(CATEGORIA_CANAL)
+    val canalIndice = intent.getIntExtra(CANAL_INDICE, 0)
+    val alternativasTv = if (aoVivo) {
+      parseAlternativasTv(intent.getStringExtra(ALTERNATIVAS_TV), url, referer, userAgent)
+    } else {
+      emptyList()
+    }
 
     if (url.isNullOrBlank() && id <= 0) {
       finish()
@@ -309,6 +375,8 @@ class PlayerActivity : ComponentActivity() {
         aoVivo = aoVivo,
         userAgent = userAgent,
         categoriaCanal = categoriaCanal,
+        alternativasTv = alternativasTv,
+        canalIndice = canalIndice,
         aoRegistrarInterceptorDpad = { interceptor ->
           aoReceberDpadNaJanela = interceptor
         }
@@ -407,6 +475,8 @@ private fun Palco(
   aoVivo: Boolean = false,
   userAgent: String? = null,
   categoriaCanal: String? = null,
+  alternativasTv: List<StreamCanalTv> = emptyList(),
+  canalIndice: Int = 0,
   aoRegistrarInterceptorDpad: ((() -> Boolean)?) -> Unit = {},
   aoSair: () -> Unit
 ) {
@@ -422,6 +492,8 @@ private fun Palco(
   val focoOpcoes = remember { FocusRequester() }
   val focoProximo = remember { FocusRequester() }
   val focoPlayPause = remember { FocusRequester() }
+  val focoCanalAnterior = remember { FocusRequester() }
+  val focoProximoCanal = remember { FocusRequester() }
   val focoTrilho = remember { FocusRequester() }
   val focoBtnAudio1 = remember { FocusRequester() }
   val focoBtnAudio2 = remember { FocusRequester() }
@@ -439,6 +511,34 @@ private fun Palco(
   var recuperarFocoPainelAudio by remember { mutableStateOf<(() -> Unit)?>(null) }
   var recuperarFocoPainelEstilo by remember { mutableStateOf<(() -> Unit)?>(null) }
 
+  val filaCanaisTv = remember(aoVivo) {
+    if (aoVivo) Iptv.filaTvAtiva else emptyList()
+  }
+  var indiceCanalAtual by remember {
+    mutableIntStateOf(
+      if (filaCanaisTv.isNotEmpty()) canalIndice.coerceIn(0, filaCanaisTv.lastIndex) else 0
+    )
+  }
+  var tituloCanalAtual by remember { mutableStateOf(titulo) }
+  var categoriaCanalAtual by remember { mutableStateOf(categoriaCanal) }
+  var direcaoAutoPulo by remember { mutableIntStateOf(1) }
+  var avisoTrocaCanal by remember { mutableStateOf<String?>(null) }
+  val canaisTentadosCiclo = remember { HashSet<Int>() }
+
+  val temNavegacaoCanais = aoVivo && filaCanaisTv.size > 1
+  val indiceCanalAnterior = if (temNavegacaoCanais) {
+    (indiceCanalAtual - 1 + filaCanaisTv.size) % filaCanaisTv.size
+  } else {
+    -1
+  }
+  val indiceProximoCanal = if (temNavegacaoCanais) {
+    (indiceCanalAtual + 1) % filaCanaisTv.size
+  } else {
+    -1
+  }
+  val canalAnterior = filaCanaisTv.getOrNull(indiceCanalAnterior)
+  val proximoCanal = filaCanaisTv.getOrNull(indiceProximoCanal)
+
   var urlAtual by remember { mutableStateOf(url ?: "") }
   var refererAtual by remember { mutableStateOf(referer) }
   var ehHlsAtual by remember { mutableStateOf(true) }
@@ -450,8 +550,43 @@ private fun Palco(
   val refererRef = remember { AtomicReference(referer) }
   val userAgentRef = remember { AtomicReference(userAgent) }
 
+  val fontesTvIniciais = remember(aoVivo, url, alternativasTv) {
+    if (!aoVivo) {
+      emptyList()
+    } else {
+      val lista = if (alternativasTv.isNotEmpty()) {
+        alternativasTv
+      } else {
+        listOfNotNull(url?.takeIf { it.isNotBlank() }?.let { StreamCanalTv(it, referer, userAgent) })
+      }
+      lista.mapIndexed { idx, s ->
+        val pareceHls = s.url.contains(".m3u8", ignoreCase = true) ||
+          s.url.contains("/hls/", ignoreCase = true)
+        Fonte(
+          tipo = tipo,
+          id = 0,
+          temporada = 1,
+          episodio = 1,
+          url = s.url,
+          referer = s.referer,
+          nome = "Link ${idx + 1}",
+          ehHls = pareceHls,
+          idioma = "pt-br"
+        )
+      }
+    }
+  }
+  val userAgentsPorUrl = remember {
+    mutableStateMapOf<String, String?>().apply {
+      if (aoVivo) {
+        if (!url.isNullOrBlank()) put(url, userAgent)
+        alternativasTv.forEach { put(it.url, it.userAgent) }
+      }
+    }
+  }
+
   // Fontes disponiveis (espelhos de backup + streams em outros idiomas)
-  var fontesDisponiveis by remember { mutableStateOf<List<Fonte>>(emptyList()) }
+  var fontesDisponiveis by remember(fontesTvIniciais) { mutableStateOf(fontesTvIniciais) }
   var faixasAudioEmbutidas by remember { mutableStateOf<List<OpcaoAudioPlayer>>(emptyList()) }
 
   // Legendas reais (OpenSubtitles v3 + faixas embutidas) e preferencias visuais Netflix
@@ -518,10 +653,42 @@ private fun Palco(
   var errosSeguidos by remember { mutableIntStateOf(0) }
   var pertoDeAcabarEstado by remember { mutableStateOf(false) }
   var trocandoServidor by remember { mutableStateOf(false) }
-  val urlsComFalha = remember(id, temporada, episodio) { HashSet<String>() }
+  val urlsComFalha = remember(url, id, temporada, episodio) { HashSet<String>() }
+  var urlOriginalServidorAtual by remember(url, id, temporada, episodio) { mutableStateOf(url.orEmpty()) }
+  var nomeServidorAtual by remember(url, id, temporada, episodio) { mutableStateOf("") }
+  var trocasServidorAutomaticas by remember(url, id, temporada, episodio) { mutableIntStateOf(0) }
+  var tetoAlturaAuto by remember(url, id, temporada, episodio) { mutableStateOf<Int?>(null) }
+  var ultimoAutoAjusteAtMs by remember(url, id, temporada, episodio) { mutableLongStateOf(0L) }
   val rebuffersRecentes = remember { ArrayDeque<Long>() }
   var ultimoEstadoReproducao by remember { mutableIntStateOf(Player.STATE_IDLE) }
   var ultimoSeekAtMs by remember { mutableStateOf(0L) }
+
+  val anunciosSistema by remember {
+    PainelAdmin.observarAnuncios(ctx)
+  }.collectAsStateWithLifecycle(initialValue = emptyList())
+  val anunciosVideoAtivos = remember(anunciosSistema, ehTv) {
+    PainelAdmin.filtrarAnunciosAtivos(anunciosSistema, ehTv, AnuncioSistema.TIPO_PLAYER_VIDEO)
+  }
+  val anunciosPauseTvAtivos = remember(anunciosSistema, ehTv, aoVivo) {
+    if (!ehTv || aoVivo) {
+      emptyList()
+    } else {
+      PainelAdmin.filtrarAnunciosAtivos(anunciosSistema, true, AnuncioSistema.TIPO_TV_PAUSA)
+    }
+  }
+  var anuncioBreakAtivo by remember { mutableStateOf<AnuncioSistema?>(null) }
+  var retomarAposAnuncio by remember { mutableStateOf(false) }
+  var breaksPlanejadosFilme by remember(url, id, temporada, episodio) {
+    mutableStateOf<List<PainelAdmin.BreakAnuncioPlanejado>?>(null)
+  }
+  var anunciosBreakExibidosIds by remember(url, id, temporada, episodio) { mutableStateOf(setOf<String>()) }
+  var segundosAssistidosFilme by remember(url, id, temporada, episodio) { mutableLongStateOf(0L) }
+  var anuncioPauseTvAtivo by remember { mutableStateOf<AnuncioSistema?>(null) }
+  var indicePauseTvAnuncio by remember(url, id, temporada, episodio) { mutableIntStateOf(0) }
+  var suprimirPauseAdNestePause by remember(url, id, temporada, episodio) { mutableStateOf(false) }
+  val emAnuncioVideo = anuncioBreakAtivo != null
+  val emAnuncioPauseTv = anuncioPauseTvAtivo != null
+  val emOverlayAnuncio = emAnuncioVideo || emAnuncioPauseTv
 
   DisposableEffect(Unit) {
     onDispose { extratorMiniaturas.limpar() }
@@ -573,7 +740,7 @@ private fun Palco(
       .setTrackSelector(selecaoDeFaixas)
       .setMediaSourceFactory(
         DefaultMediaSourceFactory(fabricaDados)
-          .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(3))
+          .setLoadErrorHandlingPolicy(PoliticaErroCarga { aoVivo })
       )
       .setLoadControl(controleCarga)
       .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
@@ -655,7 +822,7 @@ private fun Palco(
     qualidade = ""
     qualidadeSelecionadaId = AbrConfig.ID_AUTO
     qualidadesDisponiveis = listOf(OpcaoQualidadeVideo(AbrConfig.ID_AUTO, "Auto", 0, 0, 0, null, -1))
-    AbrConfig.aplicarQualidadeVideo(selecaoDeFaixas, null, poucaRam)
+    AbrConfig.aplicarQualidadeVideo(selecaoDeFaixas, null, poucaRam, tetoAlturaAuto)
     val manterPlay = forcarPlayWhenReady ?: !abertura
     player.stop()
     val mediaItem = b.build()
@@ -724,10 +891,17 @@ private fun Palco(
     }
     val estavaTocando = player.playWhenReady
     urlsComFalha.remove(nova.url)
+    urlOriginalServidorAtual = nova.url
+    nomeServidorAtual = nova.nome.orEmpty()
+    trocasServidorAutomaticas = 0
+    rebuffersRecentes.clear()
     idiomaDesejadoAoCarregar = normalizarCodigoIdioma(nova.idioma)
     urlAtual = nova.url
     refererAtual = nova.referer
     refererRef.set(nova.referer)
+    if (aoVivo) {
+      userAgentRef.set(userAgentsPorUrl[nova.url] ?: userAgent)
+    }
     idiomaAtual = normalizarCodigoIdioma(nova.idioma)
     if (id > 0) Guardados.guardarFonte(ctx, nova)
     carregando = true
@@ -798,6 +972,7 @@ private fun Palco(
 
   BackHandler(enabled = true) {
     when {
+      emOverlayAnuncio -> Unit
       modoAvancoTvAtivo -> {
         modoAvancoTvAtivo = false
         if (tocavaAntesScrub) player.play()
@@ -829,8 +1004,10 @@ private fun Palco(
   DisposableEffect(lifecycleOwner) {
     val obs = LifecycleEventObserver { _, evento ->
       if (evento == Lifecycle.Event.ON_PAUSE) {
-        salvarProgressoAtual()
-        player.pause()
+        if (!emAnuncioVideo) {
+          salvarProgressoAtual()
+          player.pause()
+        }
       }
     }
     lifecycleOwner.lifecycle.addObserver(obs)
@@ -839,12 +1016,12 @@ private fun Palco(
     }
   }
 
-  fun voltarPorIndisponivel() {
+  fun voltarPorIndisponivel(mensagem: String = "Nenhum servidor abriu este título agora.") {
     if (jaSaiuPorFalha) return
     jaSaiuPorFalha = true
     android.widget.Toast.makeText(
       ctx,
-      "Nenhum servidor abriu este título agora.",
+      mensagem,
       android.widget.Toast.LENGTH_SHORT
     ).show()
     aoSair()
@@ -873,8 +1050,11 @@ private fun Palco(
           }.getOrDefault(emptyList())
           if (todas.isNotEmpty()) {
             fontesDisponiveis = todas
-            todas.firstOrNull { it.url == urlAtual }?.let { ativa ->
+            todas.firstOrNull {
+              it.url == urlAtual || it.url == urlOriginalServidorAtual
+            }?.let { ativa ->
               idiomaAtual = ativa.idioma
+              if (nomeServidorAtual.isBlank()) nomeServidorAtual = ativa.nome.orEmpty()
             }
           }
         }
@@ -1006,29 +1186,64 @@ private fun Palco(
 
       if (candidataUrl.isNotBlank()) {
         refererRef.set(candidataRef)
-        val ver = Fontes.verificar(candidataUrl, candidataRef)
-        if (ver is Fontes.ResultadoVerificacao.Valida) {
-          urlAtual = ver.urlFinal
-          refererAtual = ver.referer
-          ehHlsAtual = ver.ehHls
-          refererRef.set(ver.referer)
-          if (id > 0 && ver.urlFinal != candidataUrl) {
-            Guardados.guardarFonte(
-              ctx,
-              Fonte(tipo, id, temporada, episodio, ver.urlFinal, ver.referer, ehHls = ver.ehHls, idioma = idiomaAtual)
+        if (aoVivo) {
+          player.stop()
+          player.clearMediaItems()
+          val uaCandidato = userAgentsPorUrl[candidataUrl] ?: userAgent
+          userAgentRef.set(uaCandidato)
+          val ver = withTimeoutOrNull(4_500L) {
+            Fontes.verificar(
+              url = candidataUrl,
+              referer = candidataRef,
+              userAgent = uaCandidato,
+              verificarSegmentoHls = true,
+              permitirFallbackUa = true
             )
           }
-          val posRetomada = resolverPosicaoInicial()
-          prepararNoPlayer(ver.urlFinal, ver.ehHls, posRetomada)
-          return@coroutineScope
-        } else if (aoVivo) {
-          // Streams IPTV ao vivo (ex.: MPEG-TS continuo ou HLS com token sensivel a sonda) vao direto para o ExoPlayer.
-          val pareceHls = candidataUrl.contains(".m3u8", ignoreCase = true) ||
-            candidataUrl.contains("/hls/", ignoreCase = true)
-          prepararNoPlayer(candidataUrl, pareceHls, 0L)
-          return@coroutineScope
+          if (ver is Fontes.ResultadoVerificacao.Valida) {
+            urlAtual = ver.urlFinal
+            refererAtual = ver.referer
+            ehHlsAtual = ver.ehHls
+            refererRef.set(ver.referer)
+            userAgentRef.set(ver.userAgentFinal ?: uaCandidato)
+            prepararNoPlayer(ver.urlFinal, ver.ehHls, 0L)
+            return@coroutineScope
+          }
+          urlsComFalha.add(candidataUrl)
+          val proximoLinkTv = fontesDisponiveis.firstOrNull {
+            it.url != candidataUrl && it.url !in urlsComFalha
+          }
+          if (proximoLinkTv != null) {
+            errosSeguidos++
+            urlAtual = proximoLinkTv.url
+            refererAtual = proximoLinkTv.referer
+            ehHlsAtual = proximoLinkTv.ehHls
+            refererRef.set(proximoLinkTv.referer)
+            userAgentRef.set(userAgentsPorUrl[proximoLinkTv.url] ?: userAgent)
+            tentativa++
+            return@coroutineScope
+          }
+          // Nao envia URL que ja falhou na verificacao (403/404/504/timeout) ao ExoPlayer.
+        } else {
+          val ver = Fontes.verificar(candidataUrl, candidataRef)
+          if (ver is Fontes.ResultadoVerificacao.Valida) {
+            urlOriginalServidorAtual = candidataUrl
+            urlAtual = ver.urlFinal
+            refererAtual = ver.referer
+            ehHlsAtual = ver.ehHls
+            refererRef.set(ver.referer)
+            if (id > 0 && ver.urlFinal != candidataUrl) {
+              Guardados.guardarFonte(
+                ctx,
+                Fonte(tipo, id, temporada, episodio, ver.urlFinal, ver.referer, ehHls = ver.ehHls, idioma = idiomaAtual)
+              )
+            }
+            val posRetomada = resolverPosicaoInicial()
+            prepararNoPlayer(ver.urlFinal, ver.ehHls, posRetomada)
+            return@coroutineScope
+          }
+          if (id > 0) Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
         }
-        if (id > 0) Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
       }
 
       if (!tentouRenovar && id > 0) {
@@ -1051,6 +1266,8 @@ private fun Palco(
         }
         if (nova != null) {
           Guardados.guardarFonte(ctx, nova)
+          urlOriginalServidorAtual = nova.url
+          nomeServidorAtual = nova.nome.orEmpty()
           urlAtual = nova.url
           refererAtual = nova.referer
           ehHlsAtual = nova.ehHls
@@ -1064,17 +1281,199 @@ private fun Palco(
 
       carregando = false
       abertura = false
-      voltarPorIndisponivel()
+      if (aoVivo) {
+        val destinoInd = (indiceCanalAtual + direcaoAutoPulo + filaCanaisTv.size).takeIf { temNavegacaoCanais }
+        if (destinoInd != null && canaisTentadosCiclo.size < filaCanaisTv.size.coerceAtMost(30)) {
+          canaisTentadosCiclo.add(indiceCanalAtual)
+          val prox = (indiceCanalAtual + direcaoAutoPulo + filaCanaisTv.size) % filaCanaisTv.size
+          val nomeProx = filaCanaisTv.getOrNull(prox)?.nome ?: "próximo canal"
+          val alts = filaCanaisTv.getOrNull(prox)?.let { Iptv.alternativasParaCanal(it) }.orEmpty()
+          if (alts.isNotEmpty()) {
+            val destino = filaCanaisTv[prox]
+            userAgentsPorUrl.clear()
+            alts.forEach { userAgentsPorUrl[it.url] = it.userAgent }
+            fontesDisponiveis = alts.mapIndexed { idx, s ->
+              val pareceHls = s.url.contains(".m3u8", ignoreCase = true) ||
+                s.url.contains("/hls/", ignoreCase = true)
+              Fonte(tipo, 0, 1, 1, s.url, s.referer, "Link ${idx + 1}", pareceHls, "pt-br")
+            }
+            urlsComFalha.clear()
+            errosSeguidos = 0
+            indiceCanalAtual = prox
+            tituloCanalAtual = destino.nome
+            categoriaCanalAtual = "${Iptv.nomeListaTvAtiva} · ${destino.categoria}"
+            avisoTrocaCanal = "Canal indisponível · Mudando para $nomeProx"
+            val p = alts.first()
+            ehHlsAtual = p.url.contains(".m3u8", ignoreCase = true) ||
+              p.url.contains("/hls/", ignoreCase = true)
+            urlAtual = p.url
+            refererAtual = p.referer
+            refererRef.set(p.referer)
+            userAgentRef.set(p.userAgent)
+            tentativa++
+            return@coroutineScope
+          }
+        }
+        voltarPorIndisponivel("Nenhum canal disponível nesta lista agora.")
+      } else {
+        voltarPorIndisponivel()
+      }
     }
   }
 
-  fun tentarReservaOuRenovar(mensagemOscilacao: String) {
+  fun mudarParaCanal(novoIndice: Int, direcao: Int, motivoAutoPulo: String? = null) {
+    if (!aoVivo || filaCanaisTv.isEmpty()) return
+    player.stop()
+    player.clearMediaItems()
+    val idxSeguro = ((novoIndice % filaCanaisTv.size) + filaCanaisTv.size) % filaCanaisTv.size
+    val destino = filaCanaisTv[idxSeguro]
+    val alts = Iptv.alternativasParaCanal(destino).ifEmpty {
+      listOf(StreamCanalTv(destino.url, destino.referer, destino.userAgent))
+    }
+    val novasFontes = alts.mapIndexed { idx, s ->
+      val pareceHls = s.url.contains(".m3u8", ignoreCase = true) ||
+        s.url.contains("/hls/", ignoreCase = true)
+      Fonte(
+        tipo = tipo,
+        id = 0,
+        temporada = 1,
+        episodio = 1,
+        url = s.url,
+        referer = s.referer,
+        nome = "Link ${idx + 1}",
+        ehHls = pareceHls,
+        idioma = "pt-br"
+      )
+    }
+    userAgentsPorUrl.clear()
+    alts.forEach { userAgentsPorUrl[it.url] = it.userAgent }
+    fontesDisponiveis = novasFontes
+    urlsComFalha.clear()
+    errosSeguidos = 0
+    falha = null
+    carregando = true
+    videoPronto = false
+    jaComecouReproduzir = false
+    rebuffersRecentes.clear()
+    if (motivoAutoPulo == null) {
+      canaisTentadosCiclo.clear()
+      avisoTrocaCanal = null
+      abertura = false
+      ultimoToque = System.currentTimeMillis()
+      quieto = false
+    } else {
+      abertura = false
+      avisoTrocaCanal = motivoAutoPulo
+    }
+    direcaoAutoPulo = direcao
+    indiceCanalAtual = idxSeguro
+    tituloCanalAtual = destino.nome
+    categoriaCanalAtual = "${Iptv.nomeListaTvAtiva} · ${destino.categoria}"
+    val primeira = alts.first()
+    val primeiraHls = primeira.url.contains(".m3u8", ignoreCase = true) ||
+      primeira.url.contains("/hls/", ignoreCase = true)
+    urlAtual = primeira.url
+    refererAtual = primeira.referer
+    ehHlsAtual = primeiraHls
+    refererRef.set(primeira.referer)
+    userAgentRef.set(primeira.userAgent)
+    tentativa++
+  }
+
+  fun tentarReduzirQualidadeAutomaticamente(): Boolean {
+    val degrau = AbrConfig.proximoDegrauQualidadeInferior(
+      qualidadesDisponiveis = qualidadesDisponiveis,
+      qualidadeSelecionadaId = qualidadeSelecionadaId,
+      qualidadeAtualTexto = qualidade,
+      tetoAlturaAuto = tetoAlturaAuto
+    ) ?: return false
+
+    qualidadeSelecionadaId = degrau.opcao.id
+    tetoAlturaAuto = degrau.altura
+    AbrConfig.aplicarQualidadeVideo(
+      seletor = selecaoDeFaixas,
+      opcao = degrau.opcao,
+      poucaRam = poucaRam,
+      tetoAlturaAuto = degrau.altura
+    )
+    qualidade = degrau.rotulo
+    rebuffersRecentes.clear()
+    ultimoAutoAjusteAtMs = System.currentTimeMillis()
+    avisoTrocaCanal = "Conexão lenta · Qualidade ajustada para ${degrau.rotulo}"
+    return true
+  }
+
+  fun tentarReservaOuRenovar(
+    mensagemOscilacao: String,
+    permitirQualidadeComoUltimoRecurso: Boolean = false
+  ) {
     if (trocandoServidor) return
-    if (jaComecouReproduzir && !seekInicialPendente && player.currentPosition > 0L) {
+    if (!aoVivo && jaComecouReproduzir && !seekInicialPendente && player.currentPosition > 0L) {
       alvoRetomada = player.currentPosition
       onde = player.currentPosition
       seekInicialPendente = true
     }
+
+    if (aoVivo) {
+      player.stop()
+      player.clearMediaItems()
+      val falhaUrl = urlAtual
+      if (falhaUrl.isNotBlank()) urlsComFalha.add(falhaUrl)
+      if (urlOriginalServidorAtual.isNotBlank()) urlsComFalha.add(urlOriginalServidorAtual)
+      val proximoLink = fontesDisponiveis.firstOrNull {
+        it.url != falhaUrl && it.url != urlOriginalServidorAtual && it.url !in urlsComFalha
+      }
+      val maxTentativasTv = (fontesDisponiveis.size - 1).coerceIn(0, 20)
+      val rotuloProxTv = proximoLink?.nome?.takeIf { it.isNotBlank() } ?: "link reserva"
+      if (proximoLink != null && errosSeguidos < maxTentativasTv) {
+        trocandoServidor = true
+        errosSeguidos++
+        carregando = true
+        falha = null
+        ultimoAutoAjusteAtMs = System.currentTimeMillis()
+        escopo.launch {
+          try {
+            delay(120L)
+            urlOriginalServidorAtual = proximoLink.url
+            nomeServidorAtual = proximoLink.nome.orEmpty()
+            avisoTrocaCanal = "Canal oscilando · Trocando para $rotuloProxTv"
+            urlAtual = proximoLink.url
+            refererAtual = proximoLink.referer
+            ehHlsAtual = proximoLink.ehHls
+            refererRef.set(proximoLink.referer)
+            userAgentRef.set(userAgentsPorUrl[proximoLink.url] ?: userAgent)
+            tentativa++
+          } finally {
+            trocandoServidor = false
+          }
+        }
+        return
+      }
+      if (temNavegacaoCanais) {
+        canaisTentadosCiclo.add(indiceCanalAtual)
+        val limiteCiclo = filaCanaisTv.size.coerceAtMost(30)
+        if (canaisTentadosCiclo.size < limiteCiclo) {
+          var alvoIdx = (indiceCanalAtual + direcaoAutoPulo + filaCanaisTv.size) % filaCanaisTv.size
+          var passos = 0
+          while (alvoIdx in canaisTentadosCiclo && passos < filaCanaisTv.size) {
+            alvoIdx = (alvoIdx + direcaoAutoPulo + filaCanaisTv.size) % filaCanaisTv.size
+            passos++
+          }
+          val nomeProx = filaCanaisTv.getOrNull(alvoIdx)?.nome ?: "próximo canal"
+          mudarParaCanal(
+            novoIndice = alvoIdx,
+            direcao = direcaoAutoPulo,
+            motivoAutoPulo = "Canal indisponível · Mudando para $nomeProx"
+          )
+          return
+        }
+      }
+      carregando = false
+      abertura = false
+      voltarPorIndisponivel("Nenhum canal disponível nesta lista agora.")
+      return
+    }
+
     if (errosSeguidos < 5 && id > 0) {
       trocandoServidor = true
       errosSeguidos++
@@ -1082,16 +1481,28 @@ private fun Palco(
       carregando = true
       falha = null
       val falhaUrl = urlAtual
+      val falhaOriginalUrl = urlOriginalServidorAtual
       if (falhaUrl.isNotBlank()) urlsComFalha.add(falhaUrl)
+      if (falhaOriginalUrl.isNotBlank()) urlsComFalha.add(falhaOriginalUrl)
+      val posRetomadaSegura = alvoRetomada.coerceAtLeast(0L)
       escopo.launch {
         try {
-          delay(350L * errosSeguidos)
-          // 1) Tenta primeiro espelhos ja descobertos em segundo plano (mesmo idioma e prioridade para HLS/OK.ru ABR).
-          val reservaLocal = fontesDisponiveis
-            .filter { it.url != falhaUrl && it.url !in urlsComFalha }
+          delay(250L * errosSeguidos)
+          // 1) Prioriza espelhos ainda nao testados do mesmo idioma, preferindo servidor distinto e HLS/ABR.
+          val candidatosOrdenados = fontesDisponiveis
+            .filter {
+              it.url != falhaUrl &&
+                it.url != falhaOriginalUrl &&
+                it.url !in urlsComFalha
+            }
             .sortedWith(
               compareBy<Fonte>(
                 { if (idiomasEquivalentes(it.idioma, idiomaAtual)) 0 else 1 },
+                {
+                  if (nomeServidorAtual.isNotBlank() &&
+                    it.nome?.equals(nomeServidorAtual, ignoreCase = true) == true
+                  ) 1 else 0
+                },
                 {
                   when {
                     it.nome.equals("OK.ru", ignoreCase = true) -> 0
@@ -1101,23 +1512,23 @@ private fun Palco(
                 }
               )
             )
-            .firstOrNull()
 
-          val escolhida = if (reservaLocal != null) {
-            val ver = Fontes.verificar(reservaLocal.url, reservaLocal.referer)
+          var escolhida: Fonte? = null
+          var originalEscolhidaUrl: String? = null
+          for (cand in candidatosOrdenados) {
+            val ver = Fontes.verificar(cand.url, cand.referer)
             if (ver is Fontes.ResultadoVerificacao.Valida) {
-              reservaLocal.copy(
+              escolhida = cand.copy(
                 url = ver.urlFinal,
                 referer = ver.referer,
                 ehHls = ver.ehHls,
                 idiomasEmbutidos = ver.idiomasHls
               )
+              originalEscolhidaUrl = cand.url
+              break
             } else {
-              urlsComFalha.add(reservaLocal.url)
-              null
+              urlsComFalha.add(cand.url)
             }
-          } else {
-            null
           }
 
           val nova = escolhida ?: run {
@@ -1126,20 +1537,37 @@ private fun Palco(
               Fontes.procurarTodas(tipo, id, temporada, episodio)
             }.getOrDefault(emptyList())
             if (todas.isNotEmpty()) fontesDisponiveis = todas
-            todas.firstOrNull { it.url != falhaUrl && it.url !in urlsComFalha && idiomasEquivalentes(it.idioma, idiomaAtual) }
-              ?: todas.firstOrNull { it.url != falhaUrl && it.url !in urlsComFalha }
-              ?: todas.firstOrNull { it.url != falhaUrl }
-              ?: todas.firstOrNull()
+            todas.firstOrNull {
+              it.url != falhaUrl &&
+                it.url != falhaOriginalUrl &&
+                it.url !in urlsComFalha &&
+                idiomasEquivalentes(it.idioma, idiomaAtual)
+            }
+              ?: todas.firstOrNull {
+                it.url != falhaUrl &&
+                  it.url != falhaOriginalUrl &&
+                  it.url !in urlsComFalha
+              }
+              ?: todas.firstOrNull { it.url != falhaUrl && it.url != falhaOriginalUrl }
           }
 
           if (nova != null) {
             Guardados.guardarFonte(ctx, nova)
+            urlOriginalServidorAtual = originalEscolhidaUrl ?: nova.url
+            nomeServidorAtual = nova.nome.orEmpty()
             urlAtual = nova.url
             refererAtual = nova.referer
             ehHlsAtual = nova.ehHls
             idiomaAtual = normalizarCodigoIdioma(nova.idioma)
             refererRef.set(nova.referer)
-            tentativa++
+            trocasServidorAutomaticas++
+            ultimoAutoAjusteAtMs = System.currentTimeMillis()
+            rebuffersRecentes.clear()
+            val rotuloAlvo = nova.nome?.takeIf { it.isNotBlank() } ?: "outro servidor"
+            avisoTrocaCanal = "Oscilação detectada · Trocando para $rotuloAlvo"
+            prepararNoPlayer(nova.url, nova.ehHls, posRetomadaSegura, forcarPlayWhenReady = true)
+          } else if (permitirQualidadeComoUltimoRecurso && tentarReduzirQualidadeAutomaticamente()) {
+            carregando = false
           } else {
             carregando = false
             abertura = false
@@ -1155,15 +1583,52 @@ private fun Palco(
       }
       return
     }
+    if (permitirQualidadeComoUltimoRecurso && tentarReduzirQualidadeAutomaticamente()) {
+      carregando = false
+      return
+    }
     carregando = false
     abertura = false
-    if (aoVivo) {
-      falha = "Este canal está fora do ar ou indisponível no momento."
-    } else if (jaComecouReproduzir) {
+    if (jaComecouReproduzir) {
       falha = "A conexão com o servidor caiu."
     } else {
       voltarPorIndisponivel()
     }
+  }
+
+  fun recuperarDeTravamento(mensagem: String, ehErroFatal: Boolean = false) {
+    if (trocandoServidor) return
+    val agora = System.currentTimeMillis()
+    if (!ehErroFatal && (agora - ultimoAutoAjusteAtMs) < 4_500L) return
+
+    val temOutroServidor = fontesDisponiveis.any {
+      it.url != urlAtual &&
+        it.url != urlOriginalServidorAtual &&
+        it.url !in urlsComFalha
+    }
+    val temQualidadeInferior = AbrConfig.proximoDegrauQualidadeInferior(
+      qualidadesDisponiveis = qualidadesDisponiveis,
+      qualidadeSelecionadaId = qualidadeSelecionadaId,
+      qualidadeAtualTexto = qualidade,
+      tetoAlturaAuto = tetoAlturaAuto
+    ) != null
+
+    val acao = AbrConfig.decidirAcaoTravamento(
+      aoVivo = aoVivo,
+      temOutroServidorDisponivel = temOutroServidor,
+      trocasServidorAutomaticas = trocasServidorAutomaticas,
+      temQualidadeInferior = temQualidadeInferior,
+      jaTentouErroFatal = ehErroFatal
+    )
+
+    if (acao == AcaoTravamento.REDUZIR_QUALIDADE && tentarReduzirQualidadeAutomaticamente()) {
+      return
+    }
+
+    tentarReservaOuRenovar(
+      mensagemOscilacao = mensagem,
+      permitirQualidadeComoUltimoRecurso = !ehErroFatal
+    )
   }
 
   DisposableEffect(Unit) {
@@ -1175,6 +1640,7 @@ private fun Palco(
           jaComecouReproduzir = true
           videoPronto = true
           errosSeguidos = 0
+          if (aoVivo) canaisTentadosCiclo.clear()
         }
       }
 
@@ -1254,17 +1720,18 @@ private fun Palco(
           !abertura &&
           !trocandoServidor &&
           !modoAvancoTvAtivo &&
-          id > 0 &&
-          (agora - ultimoSeekAtMs) > 4_000L
+          player.playWhenReady &&
+          (id > 0 || aoVivo) &&
+          (agora - ultimoSeekAtMs) > 4_000L &&
+          (agora - ultimoAutoAjusteAtMs) > 4_500L
         ) {
           rebuffersRecentes.addLast(agora)
-          while (rebuffersRecentes.isNotEmpty() && (agora - rebuffersRecentes.first()) > 35_000L) {
+          while (rebuffersRecentes.isNotEmpty() && (agora - rebuffersRecentes.first()) > 45_000L) {
             rebuffersRecentes.removeFirst()
           }
-          val temEspelhoMelhor = fontesDisponiveis.any { it.url != urlAtual && it.url !in urlsComFalha }
-          if (rebuffersRecentes.size >= 3 && temEspelhoMelhor) {
+          if (rebuffersRecentes.size >= 2) {
             rebuffersRecentes.clear()
-            tentarReservaOuRenovar("O servidor atual está travando.")
+            recuperarDeTravamento("O servidor atual está travando.")
           }
         }
         ultimoEstadoReproducao = estado
@@ -1284,22 +1751,23 @@ private fun Palco(
           jaComecouReproduzir = true
           videoPronto = true
           errosSeguidos = 0
+          if (aoVivo) canaisTentadosCiclo.clear()
         }
-        if (estado == Player.STATE_ENDED &&
-          jaComecouReproduzir &&
-          !seekInicialPendente &&
-          !jaAutoAvancou
-        ) {
-          jaAutoAvancou = true
-          val dur = player.duration.takeIf { it > 0L } ?: quanto
-          if (dur > 0L) {
-            onde = dur
-            quanto = dur
-            salvarProgressoAtual(dur)
-          } else {
-            salvarProgressoAtual()
+        if (estado == Player.STATE_ENDED) {
+          if (aoVivo) {
+            recuperarDeTravamento("Transmissão encerrada, mudando de canal...", ehErroFatal = true)
+          } else if (jaComecouReproduzir && !seekInicialPendente && !jaAutoAvancou) {
+            jaAutoAvancou = true
+            val dur = player.duration.takeIf { it > 0L } ?: quanto
+            if (dur > 0L) {
+              onde = dur
+              quanto = dur
+              salvarProgressoAtual(dur)
+            } else {
+              salvarProgressoAtual()
+            }
+            autoAvancarAoFinal = true
           }
-          autoAvancarAoFinal = true
         }
       }
 
@@ -1309,7 +1777,7 @@ private fun Palco(
       }
 
       override fun onPlayerError(erro: PlaybackException) {
-        tentarReservaOuRenovar("O servidor oscilou durante a reprodução.")
+        recuperarDeTravamento("O servidor oscilou durante a reprodução.", ehErroFatal = true)
       }
     }
     player.addListener(ouvinte)
@@ -1320,27 +1788,187 @@ private fun Palco(
     }
   }
 
-  // Watchdog de travamento em buffering: se ficar preso >12s sem avancar, troca automaticamente para espelho estavel.
-  LaunchedEffect(carregando, abertura, falha, trocandoServidor, urlAtual) {
-    if (!carregando || abertura || falha != null || trocandoServidor || id <= 0) return@LaunchedEffect
-    val posAntes = player.currentPosition.coerceAtLeast(0L)
-    delay(12_000L)
-    val aindaPreso = carregando &&
-      !abertura &&
-      falha == null &&
-      !trocandoServidor &&
-      player.playWhenReady &&
-      player.playbackState == Player.STATE_BUFFERING &&
-      abs(player.currentPosition.coerceAtLeast(0L) - posAntes) < 500L
-    if (aindaPreso) {
-      tentarReservaOuRenovar("O servidor ficou lento demais. Tente novamente.")
+  // Watchdog inicial para TV ao vivo: se o canal nao iniciar em 6.5s, tenta outro link ou passa para o proximo automaticamente.
+  LaunchedEffect(aoVivo, videoPronto, carregando, falha, trocandoServidor, urlAtual, indiceCanalAtual) {
+    if (!aoVivo || videoPronto || !carregando || falha != null || trocandoServidor) return@LaunchedEffect
+    delay(6_500L)
+    if (!videoPronto && carregando && falha == null && !trocandoServidor) {
+      recuperarDeTravamento("Este canal demorou muito para responder.", ehErroFatal = true)
+    }
+  }
+
+  // Watchdog continuo de travamento: detecta buffering prolongado ou congelamento mesmo com micro-oscilacoes
+  // entre BUFFERING e READY, trocando de servidor automaticamente e reduzindo a qualidade se continuar travando.
+  LaunchedEffect(abertura, falha, trocandoServidor, emOverlayAnuncio, modoAvancoTvAtivo, urlAtual, indiceCanalAtual) {
+    if (abertura || falha != null || trocandoServidor || emOverlayAnuncio || modoAvancoTvAtivo || (!aoVivo && id <= 0)) {
+      return@LaunchedEffect
+    }
+    var ultimaPos = player.currentPosition.coerceAtLeast(0L)
+    var travadoAcumuladoMs = 0L
+    while (true) {
+      delay(500L)
+      val agora = System.currentTimeMillis()
+      val emCooldown = (agora - ultimoSeekAtMs) < 4_000L || (agora - ultimoAutoAjusteAtMs) < 4_500L
+      if (!player.playWhenReady ||
+        player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
+        seekInicialPendente ||
+        emCooldown
+      ) {
+        ultimaPos = player.currentPosition.coerceAtLeast(0L)
+        travadoAcumuladoMs = 0L
+        continue
+      }
+      val posAgora = player.currentPosition.coerceAtLeast(0L)
+      val estadoAgora = player.playbackState
+      val avancando = estadoAgora == Player.STATE_READY &&
+        player.isPlaying &&
+        (posAgora - ultimaPos) >= 200L
+      if (avancando) {
+        ultimaPos = posAgora
+        travadoAcumuladoMs = 0L
+      } else if (
+        estadoAgora == Player.STATE_BUFFERING ||
+        (videoPronto && estadoAgora == Player.STATE_READY && abs(posAgora - ultimaPos) < 200L)
+      ) {
+        travadoAcumuladoMs += 500L
+        val limiteMs = when {
+          aoVivo -> 6_000L
+          !videoPronto -> 9_000L
+          else -> 7_000L
+        }
+        if (travadoAcumuladoMs >= limiteMs) {
+          travadoAcumuladoMs = 0L
+          recuperarDeTravamento("O servidor atual está travando.", ehErroFatal = !videoPronto)
+        }
+      } else {
+        ultimaPos = posAgora
+        travadoAcumuladoMs = 0L
+      }
+    }
+  }
+
+  // Planeja de 1 a 5 anuncios aleatorios para o filme em momentos nao programados conforme a duracao, sem repetir ate todos passarem.
+  LaunchedEffect(aoVivo, videoPronto, seekInicialPendente, anunciosVideoAtivos) {
+    if (aoVivo || !videoPronto || seekInicialPendente || anunciosVideoAtivos.isEmpty()) return@LaunchedEffect
+    if (breaksPlanejadosFilme == null) {
+      val durTotalMs = (player.duration.takeIf { it > 0L } ?: quanto).coerceAtLeast(0L)
+      val posAtualMs = player.currentPosition.coerceAtLeast(0L)
+      val restanteMs = if (durTotalMs > 0L) (durTotalMs - posAtualMs).coerceAtLeast(0L) else 0L
+      breaksPlanejadosFilme = PainelAdmin.planejarBreaksFilme(
+        ctx = ctx,
+        ativos = anunciosVideoAtivos,
+        duracaoRestanteMs = restanteMs
+      )
+    }
+  }
+
+  val breaksRestantes = remember(breaksPlanejadosFilme, anunciosVideoAtivos, anunciosBreakExibidosIds) {
+    val plano = breaksPlanejadosFilme ?: return@remember emptyList()
+    plano.mapNotNull { slot ->
+      if (slot.anuncioId in anunciosBreakExibidosIds) return@mapNotNull null
+      val ad = anunciosVideoAtivos.firstOrNull { it.id == slot.anuncioId } ?: return@mapNotNull null
+      slot to ad
+    }
+  }
+
+  LaunchedEffect(
+    aoVivo,
+    abertura,
+    videoPronto,
+    seekInicialPendente,
+    falha,
+    emOverlayAnuncio,
+    tocando,
+    modoAvancoTvAtivo,
+    painelAudioLegendasAberto,
+    painelEstiloLegendaAberto,
+    breaksRestantes
+  ) {
+    if (aoVivo || abertura || !videoPronto || seekInicialPendente || falha != null || emOverlayAnuncio ||
+      !tocando || modoAvancoTvAtivo || painelAudioLegendasAberto || painelEstiloLegendaAberto ||
+      breaksRestantes.isEmpty()
+    ) {
+      return@LaunchedEffect
+    }
+    val (proximoSlot, candidato) = breaksRestantes.first()
+    while (true) {
+      delay(1_000L)
+      if (!player.isPlaying) continue
+      val pos = player.currentPosition.coerceAtLeast(0L)
+      val dur = player.duration.takeIf { it > 0L } ?: quanto
+      if (dur > 0L && (dur - pos) <= 120_000L) continue
+      segundosAssistidosFilme++
+      if (segundosAssistidosFilme >= proximoSlot.emSegundosAssistidos) {
+        anunciosBreakExibidosIds = anunciosBreakExibidosIds + candidato.id
+        PainelAdmin.registrarAnuncioPlayerExibido(ctx, candidato.id, anunciosVideoAtivos)
+        retomarAposAnuncio = true
+        salvarProgressoAtual(pos)
+        player.pause()
+        quieto = true
+        anuncioBreakAtivo = candidato
+        break
+      }
+    }
+  }
+
+  // Anuncio estilo Netflix ao pausar filmes/series exclusivamente na TV Box (aguarda 1.2s para nao interromper scrub ou menus).
+  LaunchedEffect(tocando) {
+    if (tocando) {
+      suprimirPauseAdNestePause = false
+      if (anuncioPauseTvAtivo != null) {
+        anuncioPauseTvAtivo = null
+      }
+    }
+  }
+  LaunchedEffect(
+    ehTv,
+    aoVivo,
+    abertura,
+    videoPronto,
+    seekInicialPendente,
+    falha,
+    emOverlayAnuncio,
+    tocando,
+    modoAvancoTvAtivo,
+    painelAudioLegendasAberto,
+    painelEstiloLegendaAberto,
+    suprimirPauseAdNestePause,
+    anunciosPauseTvAtivos
+  ) {
+    if (!ehTv || aoVivo || abertura || !videoPronto || seekInicialPendente || falha != null ||
+      emOverlayAnuncio || tocando || modoAvancoTvAtivo ||
+      painelAudioLegendasAberto || painelEstiloLegendaAberto || suprimirPauseAdNestePause ||
+      anunciosPauseTvAtivos.isEmpty()
+    ) {
+      return@LaunchedEffect
+    }
+    delay(1_200L)
+    if (ehTv && !aoVivo && !abertura && videoPronto && !seekInicialPendente && falha == null &&
+      !emAnuncioVideo && anuncioPauseTvAtivo == null && !player.isPlaying && !tocando &&
+      !modoAvancoTvAtivo && !painelAudioLegendasAberto && !painelEstiloLegendaAberto &&
+      !suprimirPauseAdNestePause && anunciosPauseTvAtivos.isNotEmpty()
+    ) {
+      onde = player.currentPosition.coerceAtLeast(0L)
+      val durAtual = player.duration.takeIf { it > 0L } ?: 0L
+      if (durAtual > 0L) quanto = durAtual
+      val candidato = anunciosPauseTvAtivos[indicePauseTvAnuncio % anunciosPauseTvAtivos.size]
+      indicePauseTvAnuncio++
+      quieto = true
+      anuncioPauseTvAtivo = candidato
+    }
+  }
+
+  LaunchedEffect(avisoTrocaCanal) {
+    if (avisoTrocaCanal != null) {
+      delay(3200)
+      avisoTrocaCanal = null
     }
   }
 
   LaunchedEffect(Unit) {
     var ultimoEnvio = 0L
     while (true) {
-      if (videoPronto && !seekInicialPendente) {
+      if (videoPronto && !seekInicialPendente && !emOverlayAnuncio) {
         val posAtual = player.currentPosition.coerceAtLeast(0L)
         val durAtual = player.duration.takeIf { it > 0L } ?: 0L
         val agora = System.currentTimeMillis()
@@ -1359,7 +1987,7 @@ private fun Palco(
           onde = posAtual
           guardado = player.bufferedPosition.coerceAtLeast(0L)
         }
-      } else if (alvoRetomada > 0L && !quieto) {
+      } else if (alvoRetomada > 0L && !quieto && !emOverlayAnuncio) {
         onde = alvoRetomada
       }
       delay(if (quieto) 1000L else 400L)
@@ -1654,13 +2282,14 @@ private fun Palco(
     pertoDeAcabar,
     abertura,
     falha,
+    emOverlayAnuncio,
     painelAudioLegendasAberto,
     painelEstiloLegendaAberto,
     rotuloProximoEpisodio
   ) {
     aoRegistrarInterceptorDpad {
       runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
-      if (abertura) return@aoRegistrarInterceptorDpad false
+      if (abertura || emOverlayAnuncio) return@aoRegistrarInterceptorDpad false
       when {
         falha != null && !falhaTemFoco -> {
           runCatching { focoTentarNovamente.requestFocus() }
@@ -1694,11 +2323,12 @@ private fun Palco(
     pertoDeAcabar,
     abertura,
     falha,
+    emOverlayAnuncio,
     rotuloProximoEpisodio,
     painelAudioLegendasAberto,
     painelEstiloLegendaAberto
   ) {
-    if (abertura) return@LaunchedEffect
+    if (abertura || emOverlayAnuncio) return@LaunchedEffect
     if (falha != null) {
       if (ehTv) {
         runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
@@ -1733,6 +2363,7 @@ private fun Palco(
       .fillMaxSize()
       .background(Color.Black)
       .onPreviewKeyEvent { evento ->
+        if (emOverlayAnuncio) return@onPreviewKeyEvent false
         if (evento.type == KeyEventType.KeyDown) {
           if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
           if (!quieto) ultimoToque = System.currentTimeMillis()
@@ -1775,6 +2406,7 @@ private fun Palco(
         false
       }
       .onKeyEvent { evento ->
+        if (emOverlayAnuncio) return@onKeyEvent false
         if (evento.type != KeyEventType.KeyDown) return@onKeyEvent false
         if (painelAudioLegendasAberto || painelEstiloLegendaAberto) return@onKeyEvent false
         val semControleFocado = quieto || !controleTemFoco
@@ -1784,12 +2416,38 @@ private fun Palco(
             true
           }
           Key.MediaRewind -> {
-            if (modoTvPlayer) iniciarOuMoverScrub(-10_000L) else correr(-10_000)
-            true
+            if (aoVivo) {
+              if (temNavegacaoCanais) mudarParaCanal(indiceCanalAnterior, -1)
+              true
+            } else {
+              if (modoTvPlayer) iniciarOuMoverScrub(-10_000L) else correr(-10_000)
+              true
+            }
           }
           Key.MediaFastForward -> {
-            if (modoTvPlayer) iniciarOuMoverScrub(10_000L) else correr(10_000)
-            true
+            if (aoVivo) {
+              if (temNavegacaoCanais) mudarParaCanal(indiceProximoCanal, 1)
+              true
+            } else {
+              if (modoTvPlayer) iniciarOuMoverScrub(10_000L) else correr(10_000)
+              true
+            }
+          }
+          Key.ChannelUp -> {
+            if (temNavegacaoCanais) {
+              mudarParaCanal(indiceProximoCanal, 1)
+              true
+            } else {
+              false
+            }
+          }
+          Key.ChannelDown -> {
+            if (temNavegacaoCanais) {
+              mudarParaCanal(indiceCanalAnterior, -1)
+              true
+            } else {
+              false
+            }
           }
           Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.ButtonA -> {
             if (modoAvancoTvAtivo) {
@@ -1811,7 +2469,9 @@ private fun Palco(
             }
           }
           Key.DirectionLeft -> {
-            if (modoTvPlayer && (semControleFocado || trilhoTemFoco)) {
+            if (aoVivo && semControleFocado && temNavegacaoCanais) {
+              mudarParaCanal(indiceCanalAnterior, -1); true
+            } else if (modoTvPlayer && (semControleFocado || trilhoTemFoco)) {
               iniciarOuMoverScrub(-10_000L); true
             } else if (semControleFocado) {
               correr(-10_000); true
@@ -1820,7 +2480,9 @@ private fun Palco(
             }
           }
           Key.DirectionRight -> {
-            if (modoTvPlayer && (semControleFocado || trilhoTemFoco)) {
+            if (aoVivo && semControleFocado && temNavegacaoCanais) {
+              mudarParaCanal(indiceProximoCanal, 1); true
+            } else if (modoTvPlayer && (semControleFocado || trilhoTemFoco)) {
               iniciarOuMoverScrub(10_000L); true
             } else if (semControleFocado) {
               correr(10_000); true
@@ -1851,6 +2513,7 @@ private fun Palco(
       }
       .pointerInput(Unit) {
         detectTapGestures {
+          if (emOverlayAnuncio) return@detectTapGestures
           if (painelAudioLegendasAberto) {
             acordar()
             painelAudioLegendasAberto = false
@@ -1875,6 +2538,7 @@ private fun Palco(
         .onFocusChanged { ocultoTemFoco = it.isFocused }
         .focusProperties {
           canFocus = quieto &&
+            !emOverlayAnuncio &&
             !painelAudioLegendasAberto &&
             !painelEstiloLegendaAberto &&
             falha == null
@@ -1925,7 +2589,37 @@ private fun Palco(
       }
     }
 
-    if (falha != null) {
+    AnimatedVisibility(
+      visible = avisoTrocaCanal != null && !abertura && falha == null && !emOverlayAnuncio,
+      enter = fadeIn(),
+      exit = fadeOut(),
+      modifier = Modifier
+        .align(Alignment.TopCenter)
+        .windowInsetsPadding(WindowInsets.safeDrawing)
+        .padding(top = if (compacto) 16.dp else 24.dp, start = 20.dp, end = 20.dp),
+      label = "aviso_troca_canal_tv"
+    ) {
+      if (avisoTrocaCanal != null) {
+        Box(
+          Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xD90B101B))
+            .border(1.dp, Cor.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+          Text(
+            text = avisoTrocaCanal!!,
+            color = Color.White,
+            fontSize = if (compacto) 12.5.sp else 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
+      }
+    }
+
+    if (falha != null && !aoVivo) {
       Box(
         Modifier
           .fillMaxSize()
@@ -1954,6 +2648,9 @@ private fun Palco(
                 .testTag("player_retry_button"),
               jeito = com.filmemeu.app.ui.Jeito.PRIMARIO
             ) {
+              urlsComFalha.clear()
+              trocasServidorAutomaticas = 0
+              tetoAlturaAuto = null
               tentouRenovar = false
               errosSeguidos = 0
               falha = null
@@ -2000,7 +2697,7 @@ private fun Palco(
     }
 
     val controlesVisiveis =
-      (!quieto || modoAvancoTvAtivo) && !abertura && falha == null && !painelAudioLegendasAberto && !painelEstiloLegendaAberto
+      (!quieto || modoAvancoTvAtivo) && !abertura && !emOverlayAnuncio && falha == null && !painelAudioLegendasAberto && !painelEstiloLegendaAberto
 
     // Controles principais: na TV Box seguem o visual simples Netflix (topo: Voltar/Reiniciar/OPÇÕES + título à direita; base: barra + faixa de miniaturas ao avançar/voltar).
     Box(
@@ -2041,7 +2738,7 @@ private fun Palco(
                       up = focoVoltar
                       left = focoVoltar
                       right = if (aoVivo) focoVoltar else focoReiniciar
-                      down = focoOpcoes
+                      down = if (aoVivo) focoPlayPause else focoOpcoes
                     }
                 ) { fecharComSeguranca() }
 
@@ -2062,25 +2759,31 @@ private fun Palco(
                 }
               }
 
-              BotaoOpcoesTv(
-                tag = "player_options_button",
-                modifier = Modifier
-                  .focusRequester(focoOpcoes)
-                  .focusProperties {
-                    up = focoVoltar
-                    left = focoOpcoes
-                    right = if (mostrarBotaoProximo) focoProximo else focoOpcoes
-                    down = focoPlayPause
-                  }
-              ) {
-                modoAvancoTvAtivo = false
-                acordar()
-                ultimoPainelOverlay = focoOpcoes
-                painelAudioLegendasAberto = true
+              if (!aoVivo) {
+                BotaoOpcoesTv(
+                  tag = "player_options_button",
+                  modifier = Modifier
+                    .focusRequester(focoOpcoes)
+                    .focusProperties {
+                      up = focoVoltar
+                      left = focoOpcoes
+                      right = if (mostrarBotaoProximo) focoProximo else focoOpcoes
+                      down = focoPlayPause
+                    }
+                ) {
+                  modoAvancoTvAtivo = false
+                  acordar()
+                  ultimoPainelOverlay = focoOpcoes
+                  painelAudioLegendasAberto = true
+                }
               }
             }
 
-            val tituloTopo = if (tipo.ehSerie) "$titulo · T$temporada:E$episodio" else titulo
+            val tituloTopo = when {
+              aoVivo -> tituloCanalAtual
+              tipo.ehSerie -> "$titulo · T$temporada:E$episodio"
+              else -> titulo
+            }
             Text(
               text = tituloTopo,
               style = TextStyle(
@@ -2219,8 +2922,8 @@ private fun Palco(
                 )
 
                 LogoDoTitulo(
-                  titulo = titulo,
-                  logoUrl = logoTituloUrl,
+                  titulo = if (aoVivo) tituloCanalAtual else titulo,
+                  logoUrl = if (aoVivo) null else logoTituloUrl,
                   alturaMaxima = if (compacto) 46.dp else 70.dp,
                   larguraMaxima = if (compacto) 220.dp else 320.dp,
                   tamanhoFonteFallback = if (compacto) 20.sp else 28.sp,
@@ -2267,7 +2970,7 @@ private fun Palco(
             Spacer(Modifier.height(6.dp))
           }
 
-          // Barra de progresso estilo Netflix ou indicador AO VIVO para canais IPTV
+          // Barra de progresso estilo Netflix ou indicador AO VIVO + passagem de canais para TV
           if (aoVivo) {
             Row(
               Modifier
@@ -2283,10 +2986,10 @@ private fun Palco(
                 modifier = Modifier
                   .focusRequester(focoPlayPause)
                   .focusProperties {
-                    up = if (modoTvPlayer) focoOpcoes else focoVoltar
+                    up = focoVoltar
                     left = focoPlayPause
-                    right = focoBtnOutro
-                    down = if (opcaoAudioPrincipal != null) focoBtnAudio1 else focoBtnOutro
+                    right = if (temNavegacaoCanais) focoCanalAnterior else focoPlayPause
+                    down = if (temNavegacaoCanais) focoCanalAnterior else focoPlayPause
                   }
               ) {
                 virarPlay()
@@ -2316,15 +3019,64 @@ private fun Palco(
                 )
               }
 
-              if (!categoriaCanal.isNullOrBlank()) {
+              val subCat = categoriaCanalAtual
+              if (!subCat.isNullOrBlank()) {
                 Text(
-                  text = categoriaCanal,
+                  text = subCat,
                   color = Color(0xFFCBD5E1),
                   fontSize = if (compacto) 12.5.sp else 14.sp,
                   fontWeight = FontWeight.Medium,
                   maxLines = 1,
-                  overflow = TextOverflow.Ellipsis
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false)
                 )
+              }
+            }
+
+            if (temNavegacaoCanais && canalAnterior != null && proximoCanal != null) {
+              Spacer(Modifier.height(if (compacto) 6.dp else 8.dp))
+              Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (compacto) 8.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                BotaoTrocaCanalTv(
+                  rotuloDirecao = "Canal anterior",
+                  nomeCanal = canalAnterior.nome,
+                  avancar = false,
+                  compacto = compacto,
+                  tag = "player_tv_prev_channel_button",
+                  modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focoCanalAnterior)
+                    .focusProperties {
+                      up = focoPlayPause
+                      left = focoCanalAnterior
+                      right = focoProximoCanal
+                      down = focoCanalAnterior
+                    }
+                ) {
+                  mudarParaCanal(indiceCanalAnterior, -1)
+                }
+
+                BotaoTrocaCanalTv(
+                  rotuloDirecao = "Próximo canal",
+                  nomeCanal = proximoCanal.nome,
+                  avancar = true,
+                  compacto = compacto,
+                  tag = "player_tv_next_channel_button",
+                  modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focoProximoCanal)
+                    .focusProperties {
+                      up = focoPlayPause
+                      left = focoCanalAnterior
+                      right = focoProximoCanal
+                      down = focoProximoCanal
+                    }
+                ) {
+                  mudarParaCanal(indiceProximoCanal, 1)
+                }
               }
             }
           } else {
@@ -2408,7 +3160,7 @@ private fun Palco(
             }
           }
 
-          if (!modoTvPlayer || !modoAvancoTvAtivo) {
+          if (!aoVivo && (!modoTvPlayer || !modoAvancoTvAtivo)) {
             Spacer(Modifier.height(if (compacto) 8.dp else 12.dp))
 
             // Barra inferior: idiomas de audio disponiveis + [Outro...] (audio/legendas) + [⚙] (estilo da legenda)
@@ -2514,7 +3266,7 @@ private fun Palco(
     }
 
     // Modal "Outro..." -> Qualidade ABR, Servidores, Audio e Legendas completas
-    if (painelAudioLegendasAberto && !abertura && falha == null) {
+    if (!aoVivo && painelAudioLegendasAberto && !abertura && falha == null) {
       val servidoresDisponiveis = remember(fontesDisponiveis) {
         fontesDisponiveis.distinctBy { it.url }
       }
@@ -2535,7 +3287,8 @@ private fun Palco(
         aoRegistrarRecuperarFoco = { recuperarFocoPainelAudio = it },
         aoSelecionarQualidade = { op ->
           qualidadeSelecionadaId = op.id
-          AbrConfig.aplicarQualidadeVideo(selecaoDeFaixas, op, poucaRam)
+          tetoAlturaAuto = op.altura.takeIf { it > 0 }
+          AbrConfig.aplicarQualidadeVideo(selecaoDeFaixas, op, poucaRam, tetoAlturaAuto)
         },
         aoSelecionarServidor = { fonte ->
           selecionarServidor(fonte)
@@ -2559,7 +3312,7 @@ private fun Palco(
     }
 
     // Overlay estilo Foto 2 Netflix: Tamanho (pequeno/medio/grande) e Estilo (sombra / branco com preto / amarelo com preto / preto com branco)
-    if (painelEstiloLegendaAberto && !abertura && falha == null) {
+    if (!aoVivo && painelEstiloLegendaAberto && !abertura && falha == null) {
       PainelEstiloLegendaNetflix(
         compacto = compacto,
         prefs = prefsLegenda,
@@ -2583,6 +3336,64 @@ private fun Palco(
             delay(40)
             runCatching { (ultimoPainelOverlay ?: focoBtnEstilo).requestFocus() }
           }
+        }
+      )
+    }
+
+    val adBreakAtual = anuncioBreakAtivo
+    if (!aoVivo && adBreakAtual != null && !abertura && falha == null) {
+      OverlayAnuncioPlayer(
+        anuncio = adBreakAtual,
+        compacto = compacto,
+        ehTv = ehTv,
+        aoConcluirOuPular = {
+          anuncioBreakAtivo = null
+          if (retomarAposAnuncio) {
+            retomarAposAnuncio = false
+            escopo.launch {
+              delay(120L)
+              if (falha == null && anuncioBreakAtivo == null) {
+                player.play()
+              }
+            }
+          }
+        }
+      )
+    }
+
+    val adPauseTvAtual = anuncioPauseTvAtivo
+    if (ehTv && !aoVivo && adPauseTvAtual != null && !abertura && falha == null && adBreakAtual == null) {
+      OverlayAnuncioPauseTv(
+        anuncio = adPauseTvAtual,
+        tituloConteudo = titulo,
+        cartazUrl = cartaz,
+        fundoUrl = fundo,
+        ehSerie = tipo.ehSerie,
+        temporada = temporada,
+        episodio = episodio,
+        nomeEpisodio = nomeEpisodio,
+        posicaoMs = onde.coerceAtLeast(0L),
+        duracaoMs = quanto.coerceAtLeast(0L),
+        compacto = compacto,
+        aoDarPlay = {
+          val tinhaVideoAd = adPauseTvAtual.videoUrl.isNotBlank() && PainelAdmin.urlHttpValida(adPauseTvAtual.videoUrl)
+          suprimirPauseAdNestePause = false
+          anuncioPauseTvAtivo = null
+          if (tinhaVideoAd) {
+            escopo.launch {
+              delay(100L)
+              if (falha == null && anuncioBreakAtivo == null && anuncioPauseTvAtivo == null) {
+                player.play()
+              }
+            }
+          } else {
+            player.play()
+          }
+        },
+        aoFecharSemPlay = {
+          suprimirPauseAdNestePause = true
+          anuncioPauseTvAtivo = null
+          acordar()
         }
       )
     }
@@ -2699,6 +3510,86 @@ private fun PilulaNetflixPlayer(
       fontWeight = if (selecionado || emFoco) FontWeight.Bold else FontWeight.SemiBold,
       maxLines = 1
     )
+  }
+}
+
+@Composable
+private fun BotaoTrocaCanalTv(
+  rotuloDirecao: String,
+  nomeCanal: String,
+  avancar: Boolean,
+  compacto: Boolean,
+  tag: String,
+  modifier: Modifier = Modifier,
+  aoTocar: () -> Unit
+) {
+  val fonte = remember { MutableInteractionSource() }
+  val focado by fonte.collectIsFocusedAsState()
+  val hovered by fonte.collectIsHoveredAsState()
+  val destaque = focado || hovered
+
+  Row(
+    modifier = modifier
+      .testTag(tag)
+      .heightIn(min = 48.dp)
+      .clip(RoundedCornerShape(12.dp))
+      .background(if (destaque) Color(0xFFF8FAFC) else Color(0xAA1E293B))
+      .border(
+        width = if (destaque) 2.5.dp else 1.dp,
+        color = if (destaque) Cor.accent else Color(0x44FFFFFF),
+        shape = RoundedCornerShape(12.dp)
+      )
+      .hoverable(interactionSource = fonte)
+      .focusable(interactionSource = fonte)
+      .acaoBotaoPlayer(fonte, aoTocar = aoTocar)
+      .padding(horizontal = if (compacto) 10.dp else 14.dp, vertical = if (compacto) 6.dp else 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = if (avancar) Arrangement.End else Arrangement.Start
+  ) {
+    val corPrincipal = if (destaque) Color(0xFF0F172A) else Color.White
+    val corRotulo = if (destaque) Color(0xFF334155) else Color(0xFF94A3B8)
+
+    if (!avancar) {
+      Icon(
+        imageVector = Icons.Rounded.SkipPrevious,
+        contentDescription = rotuloDirecao,
+        tint = if (destaque) Color(0xFF0F172A) else Cor.accent,
+        modifier = Modifier.size(if (compacto) 22.dp else 24.dp)
+      )
+      Spacer(Modifier.width(8.dp))
+    }
+
+    Column(
+      modifier = Modifier.weight(1f, fill = false),
+      horizontalAlignment = if (avancar) Alignment.End else Alignment.Start
+    ) {
+      Text(
+        text = rotuloDirecao.uppercase(),
+        color = corRotulo,
+        fontSize = if (compacto) 9.5.sp else 10.5.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.6.sp,
+        maxLines = 1
+      )
+      Text(
+        text = nomeCanal,
+        color = corPrincipal,
+        fontSize = if (compacto) 12.5.sp else 14.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
+
+    if (avancar) {
+      Spacer(Modifier.width(8.dp))
+      Icon(
+        imageVector = Icons.Rounded.SkipNext,
+        contentDescription = rotuloDirecao,
+        tint = if (destaque) Color(0xFF0F172A) else Cor.accent,
+        modifier = Modifier.size(if (compacto) 22.dp else 24.dp)
+      )
+    }
   }
 }
 
@@ -3147,7 +4038,7 @@ private fun PainelAudioELegendas(
       // Selecao de Qualidade ABR (Auto nativo + resolucoes do manifesto .m3u8 sem reiniciar o video)
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-          text = "Qualidade (ABR)",
+          text = "Qualidade (ABR automático)",
           color = Cor.accent,
           fontSize = 13.sp,
           fontWeight = FontWeight.Bold
@@ -3195,7 +4086,7 @@ private fun PainelAudioELegendas(
         Spacer(Modifier.height(10.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(
-            text = "Servidor (se travar, troque o espelho)",
+            text = "Servidor (troca automática se travar)",
             color = Cor.accent,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold

@@ -38,6 +38,7 @@ class OkHttpDataSource(
   }
 
   private var dataSpec: DataSpec? = null
+  @Volatile private var activeCall: Call? = null
   private var response: Response? = null
   private var responseByteStream: InputStream? = null
   private var opened = false
@@ -57,9 +58,12 @@ class OkHttpDataSource(
     transferInitializing(dataSpec)
 
     val request = makeRequest(dataSpec)
+    val call = callFactory.newCall(request)
+    activeCall = call
     val resp = try {
-      callFactory.newCall(request).execute()
+      call.execute()
     } catch (e: IOException) {
+      activeCall = null
       throw HttpDataSource.HttpDataSourceException.createForIOException(
         e,
         dataSpec,
@@ -73,7 +77,7 @@ class OkHttpDataSource(
       val headers = resp.headers.toMultimap()
       val message = resp.message
       val errorBody = try {
-        resp.body?.bytes() ?: ByteArray(0)
+        resp.peekBody(4096).bytes()
       } catch (_: IOException) {
         ByteArray(0)
       }
@@ -173,10 +177,14 @@ class OkHttpDataSource(
     val builder = Request.Builder().url(dataSpec.uri.toString())
 
     for ((k, v) in headersProvider()) {
-      builder.header(k, v)
+      if (k.isNotBlank() && v.isNotBlank()) {
+        runCatching { builder.header(k, v) }
+      }
     }
     for ((k, v) in dataSpec.httpRequestHeaders) {
-      builder.header(k, v)
+      if (k.isNotBlank() && v.isNotBlank()) {
+        runCatching { builder.header(k, v) }
+      }
     }
 
     val position = dataSpec.position
@@ -215,6 +223,11 @@ class OkHttpDataSource(
   }
 
   private fun closeConnectionQuietly() {
+    try {
+      activeCall?.cancel()
+    } catch (_: Exception) {
+    }
+    activeCall = null
     try {
       responseByteStream?.close()
     } catch (_: Exception) {

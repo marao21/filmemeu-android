@@ -62,10 +62,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.filmemeu.app.R
 import com.filmemeu.app.data.Conta
 
 /** As abas do cabecalho, com secao dedicada para Doramas. */
@@ -100,9 +102,9 @@ fun CabecalhoMovFlix(
   aoDescerDoCabecalho: (() -> Boolean)? = null
 ) {
   var menuAberto by remember { mutableStateOf(false) }
-  val ehAdmin = Conta.ehAdmin && aoAbrirAtualizacao != null
-  val p = Conta.perfil
   val ehTv = rememberEhTv()
+  val ehAdmin = Conta.ehAdmin && !ehTv && aoAbrirAtualizacao != null
+  val p = Conta.perfil
   val tamAvatar = if (compacto) 34 else if (ehTv && !retrato) 36 else 40
   val inputMode = LocalInputModeManager.current
   val focusManager = LocalFocusManager.current
@@ -125,12 +127,12 @@ fun CabecalhoMovFlix(
   LaunchedEffect(abaSelecionada, buscaAberta, ehTv) {
     aoRegistrarFocarCabecalho {
       menuAberto = false
-      if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
       val alvo = when {
-        !ehTv -> focoAvatar
-        buscaAberta -> focoLupa
-        abaSelecionada == ABA_MINHA -> focoMinha
-        else -> focosAbas[abaSelecionada.coerceIn(0, ABAS_PRINCIPAIS.lastIndex)]
+        buscaAberta -> if (ehTv) focoLupa else focoAvatar
+        abaSelecionada == ABA_MINHA -> if (ehTv) focoMinha else focoAvatar
+        abaSelecionada in ABAS_PRINCIPAIS.indices -> focosAbas[abaSelecionada]
+        else -> focoAvatar
       }
       runCatching { alvo.requestFocus() }
     }
@@ -432,7 +434,7 @@ fun CabecalhoMovFlix(
         horizontalArrangement = Arrangement.spacedBy(16.dp)
       ) {
         Text(
-          Conta.perfil?.nome ?: (Conta.email ?: "Visitante"),
+          Conta.perfil?.nome ?: (Conta.email ?: "Conta"),
           color = Cor.accent,
           fontSize = 13.sp,
           fontWeight = FontWeight.SemiBold
@@ -467,7 +469,7 @@ fun CabecalhoMovFlix(
         }
         if (ehAdmin) {
           BotaoTexto(
-            "Atualização",
+            stringResource(R.string.admin_panel_menu),
             tamanho = 13,
             modifier = Modifier
               .testTag("admin_update_menu_button")
@@ -500,7 +502,7 @@ fun CabecalhoMovFlix(
           }
         }
         BotaoTexto(
-          if (Conta.entrou) "Sair" else "Entrar com Google",
+          "Sair",
           tamanho = 13,
           modifier = Modifier
             .focusRequester(focoSair)

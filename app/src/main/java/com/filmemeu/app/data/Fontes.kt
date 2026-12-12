@@ -63,7 +63,8 @@ object Fontes {
       val urlFinal: String,
       val referer: String?,
       val ehHls: Boolean,
-      val idiomasHls: List<String> = emptyList()
+      val idiomasHls: List<String> = emptyList(),
+      val userAgentFinal: String? = null
     ) : ResultadoVerificacao()
 
     data class Invalida(val motivo: String) : ResultadoVerificacao()
@@ -571,21 +572,40 @@ object Fontes {
     }
   }
 
+  private const val UA_IPTV_FALLBACK = "VLC/3.0.20 LibVLC/3.0.20"
+
   /**
    * Verifica se o endereco realmente entrega um stream reproduzivel.
    */
   suspend fun verificar(
     url: String,
     referer: String?,
-    profundidade: Int = 0
+    profundidade: Int = 0,
+    userAgent: String? = null,
+    verificarSegmentoHls: Boolean = false,
+    permitirFallbackUa: Boolean = false
   ): ResultadoVerificacao = withContext(Dispatchers.IO) {
     if (profundidade > 2) return@withContext ResultadoVerificacao.Invalida("Redirecionamento excessivo")
     try {
       val b = Request.Builder().url(url)
-      Http.cabecalhosVideo(referer).forEach { (k, v) -> b.header(k, v) }
+      Http.cabecalhosVideo(referer, userAgent).forEach { (k, v) -> b.header(k, v) }
 
       Http.clienteSonda.newCall(b.build()).execute().use { r ->
         if (!r.isSuccessful) {
+          if ((r.code == 401 || r.code == 403) &&
+            permitirFallbackUa &&
+            userAgent.isNullOrBlank() &&
+            profundidade == 0
+          ) {
+            return@use verificar(
+              url = url,
+              referer = referer,
+              profundidade = 0,
+              userAgent = UA_IPTV_FALLBACK,
+              verificarSegmentoHls = verificarSegmentoHls,
+              permitirFallbackUa = false
+            )
+          }
           return@use ResultadoVerificacao.Invalida("servidor respondeu HTTP ${r.code}")
         }
 
@@ -606,19 +626,45 @@ object Fontes {
           .trimStart()
 
         if (inicio.startsWith("#EXTM3U")) {
+          val textoPlaylist = r.peekBody(32_768).string().trimStart('\uFEFF')
           var idiomasHls: List<String> = emptyList()
+          var uaFinal = userAgent
           if (profundidade == 0) {
-            val textoPlaylist = r.peekBody(16_384).string()
-              .trimStart('\uFEFF')
             idiomasHls = extrairIdiomasAudioHls(textoPlaylist)
             val variante = primeiraVarianteHls(textoPlaylist)
             if (variante != null) {
               val urlVariante = r.request.url.resolve(variante)?.toString() ?: variante
-              val verVariante = verificar(urlVariante, referer, profundidade + 1)
+              val verVariante = verificar(
+                url = urlVariante,
+                referer = referer,
+                profundidade = profundidade + 1,
+                userAgent = userAgent,
+                verificarSegmentoHls = verificarSegmentoHls,
+                permitirFallbackUa = false
+              )
               if (verVariante !is ResultadoVerificacao.Valida || !verVariante.ehHls) {
                 val motivo = (verVariante as? ResultadoVerificacao.Invalida)?.motivo
                   ?: "variante HLS invalida"
                 return@use ResultadoVerificacao.Invalida(motivo)
+              }
+              uaFinal = verVariante.userAgentFinal ?: userAgent
+            } else if (verificarSegmentoHls) {
+              val seg = primeiroSegmentoHls(textoPlaylist)
+              if (seg != null) {
+                val urlSeg = r.request.url.resolve(seg)?.toString() ?: seg
+                val erroSeg = verificarDisponibilidadeSegmento(urlSeg, referer, userAgent)
+                if (erroSeg != null) {
+                  return@use ResultadoVerificacao.Invalida(erroSeg)
+                }
+              }
+            }
+          } else if (verificarSegmentoHls) {
+            val seg = primeiroSegmentoHls(textoPlaylist)
+            if (seg != null) {
+              val urlSeg = r.request.url.resolve(seg)?.toString() ?: seg
+              val erroSeg = verificarDisponibilidadeSegmento(urlSeg, referer, userAgent)
+              if (erroSeg != null) {
+                return@use ResultadoVerificacao.Invalida(erroSeg)
               }
             }
           }
@@ -626,7 +672,8 @@ object Fontes {
             urlFinal = finalUrl,
             referer = referer,
             ehHls = true,
-            idiomasHls = idiomasHls
+            idiomasHls = idiomasHls,
+            userAgentFinal = uaFinal
           )
         }
 
@@ -663,12 +710,31 @@ object Fontes {
         ResultadoVerificacao.Valida(
           urlFinal = finalUrl,
           referer = referer,
-          ehHls = false
+          ehHls = false,
+          userAgentFinal = userAgent
         )
       }
     } catch (e: Exception) {
       ResultadoVerificacao.Invalida(e.message ?: "falha de conexao")
     }
+  }
+
+  private fun verificarDisponibilidadeSegmento(
+    urlSegmento: String,
+    referer: String?,
+    userAgent: String?
+  ): String? = try {
+    val b = Request.Builder().url(urlSegmento)
+    Http.cabecalhosVideo(referer, userAgent).forEach { (k, v) -> b.header(k, v) }
+    Http.clienteSonda.newCall(b.build()).execute().use { r ->
+      if (!r.isSuccessful) {
+        "segmento HLS respondeu HTTP ${r.code}"
+      } else {
+        null
+      }
+    }
+  } catch (e: Exception) {
+    e.message ?: "falha ao acessar segmento HLS"
   }
 
   private val HLS_MEDIA_LANG = Regex("""LANGUAGE="([^"]+)"""")
@@ -709,6 +775,26 @@ object Fontes {
       if (aguardandoUri && !t.startsWith("#")) {
         return t
       }
+    }
+    return null
+  }
+
+  private val HLS_MAP_URI = Regex("""#EXT-X-MAP:[^\n]*URI="([^"]+)"""", RegexOption.IGNORE_CASE)
+
+  internal fun primeiroSegmentoHls(playlist: String): String? {
+    HLS_MAP_URI.find(playlist)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+      return it
+    }
+    var aposExtInf = false
+    for (linha in playlist.lines()) {
+      val t = linha.trim()
+      if (t.isEmpty()) continue
+      if (t.startsWith("#EXTINF", ignoreCase = true)) {
+        aposExtInf = true
+        continue
+      }
+      if (t.startsWith("#")) continue
+      if (aposExtInf) return t
     }
     return null
   }

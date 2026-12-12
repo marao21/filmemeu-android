@@ -17,6 +17,30 @@
           "type": "string",
           "description": "Optional email address from Google profile."
         },
+        "online": {
+          "type": "boolean",
+          "description": "Whether the user currently has an active app session in foreground."
+        },
+        "lastSeenMs": {
+          "type": "integer",
+          "description": "Last heartbeat epoch timestamp in milliseconds."
+        },
+        "dispositivo": {
+          "type": "string",
+          "description": "Device form factor (e.g. TV Box or Smartphone)."
+        },
+        "modelo": {
+          "type": "string",
+          "description": "Device manufacturer and model name."
+        },
+        "versaoApp": {
+          "type": "string",
+          "description": "Installed MovFlix version label."
+        },
+        "telaAtual": {
+          "type": "string",
+          "description": "Current section name the user is viewing."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -202,12 +226,237 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "IptvConfig": {
+      "title": "IptvConfig",
+      "description": "Admin-managed live TV M3U playlist configuration stored at /app_config/iptv_listas.",
+      "type": "object",
+      "properties": {
+        "custom": {
+          "type": "array",
+          "description": "Bounded list (max 30) of custom playlist objects with chave, rotulo, and url."
+        },
+        "ocultas": {
+          "type": "array",
+          "description": "Bounded list (max 20) of hidden default playlist keys."
+        },
+        "atualizadoPorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the verified admin who updated the IPTV lists."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on every update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "custom",
+        "ocultas",
+        "atualizadoPorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Favorito": {
+      "title": "Favorito",
+      "description": "Saved movie, series, or anime in a profile's Minha Lista synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "perfilId": {
+          "type": "string",
+          "description": "Profile document ID."
+        },
+        "tmdbId": {
+          "type": "integer",
+          "description": "TMDB title ID."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["filme", "serie", "anime"],
+          "description": "Media type key."
+        },
+        "titulo": {
+          "type": "string",
+          "description": "Title name."
+        },
+        "poster": {
+          "type": "string",
+          "description": "Optional poster URL."
+        },
+        "backdrop": {
+          "type": "string",
+          "description": "Optional backdrop URL."
+        },
+        "ano": {
+          "type": "integer",
+          "description": "Optional release year."
+        },
+        "nota": {
+          "type": "number",
+          "description": "Optional TMDB rating (0 to 10)."
+        },
+        "sinopse": {
+          "type": "string",
+          "description": "Optional synopsis text."
+        },
+        "salvoEmMs": {
+          "type": "integer",
+          "description": "Saved timestamp in epoch milliseconds for ordering."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on every update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "perfilId",
+        "tmdbId",
+        "kind",
+        "titulo",
+        "salvoEmMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FavoritoTv": {
+      "title": "FavoritoTv",
+      "description": "Favorite live TV channel saved per profile and synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "perfilId": {
+          "type": "string",
+          "description": "Profile document ID."
+        },
+        "url": {
+          "type": "string",
+          "description": "Primary stream URL of the favorite live TV channel."
+        },
+        "nome": {
+          "type": "string",
+          "description": "Optional channel display name for cross-playlist matching."
+        },
+        "salvoEmMs": {
+          "type": "integer",
+          "description": "Saved timestamp in epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on every update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "perfilId",
+        "url",
+        "salvoEmMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AnuncioSistema": {
+      "title": "AnuncioSistema",
+      "description": "Admin-managed system announcements and promotional banners stored at /app_config/sistema_anuncio.",
+      "type": "object",
+      "properties": {
+        "anuncios": {
+          "type": "array",
+          "description": "Bounded list (max 50) of system ad/announcement items with id, ativo, tipo (banner, popup, tv_rodape, player_video, tv_pausa), titulo, mensagem, imagemUrl, videoUrl, botaoTexto, linkUrl, destino, intervaloSegundos, intervaloAleatorio, pularAposSegundos, and criadoEmMs."
+        },
+        "atualizadoPorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the verified admin who updated the ads."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on every update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "anuncios",
+        "atualizadoPorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SistemaConfig": {
+      "title": "SistemaConfig",
+      "description": "Admin-managed global system controls (maintenance mode and Live TV toggle) stored at /app_config/sistema_config.",
+      "type": "object",
+      "properties": {
+        "manutencaoAtiva": {
+          "type": "boolean",
+          "description": "Whether maintenance notice mode is active for non-admin users."
+        },
+        "manutencaoMensagem": {
+          "type": "string",
+          "description": "Message shown to users when maintenance mode is active."
+        },
+        "tvAoVivoAtiva": {
+          "type": "boolean",
+          "description": "Whether Live TV channels tab is enabled globally."
+        },
+        "atualizadoPorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the verified admin who updated the config."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written on every update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "manutencaoAtiva",
+        "manutencaoMensagem",
+        "tvAoVivoAtiva",
+        "atualizadoPorUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "Authenticated user document owned strictly by userId."
+      "description": "Authenticated user document owned strictly by userId and readable by verified admin for analytics."
     },
     "/users/{userId}/perfis/{perfilId}": {
       "schema": { "$ref": "#/entities/Perfil" },
@@ -217,9 +466,17 @@
       "schema": { "$ref": "#/entities/Progresso" },
       "description": "Playback progress records belonging to userId."
     },
+    "/users/{userId}/favoritos/{favoritoId}": {
+      "schema": { "$ref": "#/entities/Favorito" },
+      "description": "Saved movies, series, and anime in Minha Lista belonging to userId."
+    },
+    "/users/{userId}/favoritos_tv/{favTvId}": {
+      "schema": { "$ref": "#/entities/FavoritoTv" },
+      "description": "Favorite live TV channels belonging to userId."
+    },
     "/app_config/{configId}": {
       "schema": { "$ref": "#/entities/AppAtualizacao" },
-      "description": "App-wide update configuration readable by signed-in users and writable only by verified admin."
+      "description": "App-wide configuration documents: atualizacao is readable by all devices; iptv_listas, sistema_anuncio, and sistema_config are readable by signed-in users; all writable only by verified admin."
     }
   }
 }

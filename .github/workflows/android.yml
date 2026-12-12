@@ -2,7 +2,7 @@ name: APK de debug
 
 on:
   push:
-    branches: [master]
+    branches: [master, main]
   pull_request:
   workflow_dispatch:
 
@@ -67,6 +67,15 @@ jobs:
 
       # A release rolante da um endereco de download fixo, que o artefato nao
       # tem. So em push: um pull request de fora nao deve publicar release.
+      - name: Gerar manifesto de versao
+        if: github.event_name == 'push'
+        run: |
+          VC=$(grep -E "versionCode\s*=?\s*[0-9]+" app/build.gradle.kts | head -n1 | grep -oE "[0-9]+")
+          VN=$(grep -E "versionName\s*=?\s*[\"'][^\"']+[\"']" app/build.gradle.kts | head -n1 | sed -E "s/.*[\"']([^\"']+)[\"'].*/\1/")
+          NOW_MS=$(($(date +%s) * 1000))
+          printf '{"versionCode":%s,"versionName":"%s","builtAtMs":%s}\n' "${VC:-1}" "${VN:-1.0}" "$NOW_MS" > versao.json
+          cat versao.json
+
       - name: Publicar APK na release apk-latest
         if: github.event_name == 'push'
         env:
@@ -79,4 +88,4 @@ jobs:
             --notes "$notes" \
             --prerelease \
             || gh release edit apk-latest --notes "$notes"
-          gh release upload apk-latest FilmeMeu.apk --clobber
+          gh release upload apk-latest FilmeMeu.apk versao.json --clobber

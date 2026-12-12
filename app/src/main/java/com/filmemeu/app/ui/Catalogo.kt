@@ -56,6 +56,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,22 +97,29 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.Context
 import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Precision
+import com.filmemeu.app.data.AnuncioSistema
 import com.filmemeu.app.data.ClassificacaoIndicativa
 import com.filmemeu.app.data.Conta
+import com.filmemeu.app.data.FavoritosNuvem
 import com.filmemeu.app.data.Fileira
 import com.filmemeu.app.data.Genero
 import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.Item
 import com.filmemeu.app.data.Marca
 import com.filmemeu.app.data.OrigemFileira
+import com.filmemeu.app.data.PainelAdmin
 import com.filmemeu.app.data.Progresso
+import com.filmemeu.app.data.SistemaConfig
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -268,13 +276,19 @@ fun TelaCatalogo(
   aoAssistirDireto: (Item) -> Unit = aoAbrirTitulo,
   aoTrocarPerfil: () -> Unit,
   aoSair: () -> Unit,
-  aoAbrirAtualizacao: (() -> Unit)? = null
+  aoAbrirAtualizacao: (() -> Unit)? = null,
+  anuncios: List<AnuncioSistema> = emptyList(),
+  sistemaConfig: SistemaConfig = SistemaConfig()
 ) {
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val escopo = rememberCoroutineScope()
   val perfilId = Conta.perfil?.id
   val infantil = Conta.perfil?.infantil == true
+  val usuarioAtual by Conta.authStateFlow().collectAsStateWithLifecycle(
+    initialValue = runCatching { Firebase.auth.currentUser }.getOrNull()
+  )
+  val uidAtual = usuarioAtual?.uid
 
   var busca by remember { mutableStateOf("") }
   var generoEscolhido by remember { mutableStateOf<Genero?>(null) }
@@ -293,6 +307,20 @@ fun TelaCatalogo(
   val carregandoFileiras = remember { mutableStateMapOf<String, Boolean>() }
   var continuar by remember { mutableStateOf<List<Marca>>(emptyList()) }
   var salvos by remember { mutableStateOf<List<Item>>(emptyList()) }
+
+  LaunchedEffect(uidAtual, perfilId) {
+    if (perfilId == null) {
+      salvos = emptyList()
+      return@LaunchedEffect
+    }
+    if (uidAtual == null) {
+      salvos = Guardados.minha(ctx)
+      return@LaunchedEffect
+    }
+    FavoritosNuvem.observarMinhaLista(ctx, uidAtual, perfilId).collect { listaNuvem ->
+      salvos = listaNuvem
+    }
+  }
 
   LaunchedEffect(carregando, fileiras.isEmpty(), aba, recado) {
     val carregandoInicial = carregando ||
@@ -569,7 +597,7 @@ fun TelaCatalogo(
     destaqueExpandido = !ehTv
     resetarCicloInicio++
     subindoParaCabecalho = true
-    if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+    runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
     // Foca a aba ativa imediatamente e impede aoFocarCabecalho de cancelar esta rolagem.
     focarCabecalho?.invoke()
     escopo.launch {
@@ -579,13 +607,11 @@ fun TelaCatalogo(
           naMinha -> estadoMinha.scrollToItem(0, 0)
           !buscaAberta -> estadoFileiras.scrollToItem(0, 0)
         }
-        if (ehTv) {
-          repeat(10) {
-            if (cabecalhoTemFoco) return@repeat
-            runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
-            focarCabecalho?.invoke()
-            delay(16)
-          }
+        repeat(8) {
+          if (cabecalhoTemFoco) return@repeat
+          runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+          focarCabecalho?.invoke()
+          delay(16)
         }
       } finally {
         subindoParaCabecalho = false
@@ -1293,7 +1319,7 @@ fun TelaCatalogo(
         .background(Cor.bg)
         .onFocusChanged { catalogoTemFoco = it.hasFocus }
         .onPreviewKeyEvent { ev ->
-          if (visivel && ehTv && !restaurandoRetorno && !catalogoTemFoco && ev.type == KeyEventType.KeyDown &&
+          if (visivel && !restaurandoRetorno && !catalogoTemFoco && ev.type == KeyEventType.KeyDown &&
             (ev.key == Key.DirectionUp ||
               ev.key == Key.DirectionDown ||
               ev.key == Key.DirectionLeft ||
@@ -1307,6 +1333,7 @@ fun TelaCatalogo(
             when {
               buscaAberta -> focarBuscaEntrada?.invoke()
               naGrade -> runCatching { focoPrimeiroCardGrade.requestFocus() }
+              naTv -> focarPrimeiroItemTv?.invoke()
               else -> focarCabecalho?.invoke()
             }
             true
@@ -1416,6 +1443,28 @@ fun TelaCatalogo(
         }
       }
 
+      val bannersDispensados = remember { mutableStateListOf<String>() }
+      val anuncioBanner = remember(anuncios, ehTv, bannersDispensados.size) {
+        PainelAdmin.filtrarAnunciosAtivos(anuncios, ehTv, AnuncioSistema.TIPO_BANNER)
+          .firstOrNull { !bannersDispensados.contains(it.id) }
+      }
+      val anuncioTv = remember(anuncios, ehTv) {
+        PainelAdmin.filtrarAnunciosAtivos(anuncios, ehTv, AnuncioSistema.TIPO_TV_RODAPE)
+          .firstOrNull()
+      }
+
+      if (!buscaAberta && !naGrade && !naTv && !naShorts && !naMinha && anuncioBanner != null) {
+        BannerAnuncioSistema(
+          anuncio = anuncioBanner,
+          compacto = compacto,
+          modifier = Modifier.padding(
+            horizontal = if (compacto) 14.dp else 24.dp,
+            vertical = 6.dp
+          ),
+          aoDispensar = { bannersDispensados.add(anuncioBanner.id) }
+        )
+      }
+
       val mostrarRecado = recado != null && !buscaAberta && !naMinha && !naShorts && !naTv &&
         (if (naGrade) grade.isEmpty() && verTodosLista.isEmpty() else fileiras.isEmpty() && destaques.isEmpty())
       if (mostrarRecado) {
@@ -1452,14 +1501,19 @@ fun TelaCatalogo(
             }
         ) {
           if (naTv) {
-            TelaTvAoVivo(
-              infantil = infantil,
-              compacto = compacto,
-              retrato = retrato,
-              ativo = baseAtiva,
-              aoSubirParaCabecalho = { subirParaCabecalho() },
-              aoRegistrarFocarPrimeiroItem = { focarPrimeiroItemTv = it }
-            )
+            if (!sistemaConfig.tvAoVivoAtiva && !Conta.ehAdmin) {
+              AvisoTvDesativadaAdmin()
+            } else {
+              TelaTvAoVivo(
+                infantil = infantil,
+                compacto = compacto,
+                retrato = retrato,
+                ativo = baseAtiva,
+                aoSubirParaCabecalho = { subirParaCabecalho() },
+                aoRegistrarFocarPrimeiroItem = { focarPrimeiroItemTv = it },
+                anuncioTv = anuncioTv
+              )
+            }
           } else if (naShorts) {
             TelaShorts(
               visivel = baseAtiva,

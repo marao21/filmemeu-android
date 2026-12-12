@@ -56,6 +56,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.filmemeu.app.R
 import com.filmemeu.app.data.Conta
 import com.filmemeu.app.data.Item
 import com.filmemeu.app.data.Perfil
@@ -357,12 +359,12 @@ fun TelaPerfis(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-          BotaoTexto(if (contaConectada) "Sair da conta" else "Entrar com o Google", tamanho = 14) {
+          BotaoTexto("Sair da conta", tamanho = 14) {
             aoSair()
           }
-          if (Conta.ehAdmin && aoAbrirAtualizacao != null) {
+          if (Conta.ehAdmin && !ehTv && aoAbrirAtualizacao != null) {
             BotaoTexto(
-              "Publicar atualização",
+              stringResource(R.string.admin_panel_menu),
               tamanho = 14,
               modifier = Modifier.testTag("admin_update_profiles_button")
             ) {

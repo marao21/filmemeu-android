@@ -6,7 +6,9 @@
   <string name="update_now">Atualizar agora</string>
   <string name="update_later">Mais tarde</string>
   <string name="update_required_note">Esta atualização é obrigatória para continuar usando o aplicativo.</string>
-  <string name="update_no_browser">Nenhum navegador encontrado neste aparelho. Acesse este link para baixar a atualização:</string>
+  <string name="update_no_browser">Nenhum navegador encontrado neste aparelho (link copiado). Acesse este endereço para baixar a atualização:</string>
+  <string name="admin_panel_menu">Painel Admin</string>
+  <string name="admin_panel_title">Painel Administrativo</string>
   <string name="admin_update_menu">Atualização</string>
   <string name="admin_update_profiles">Publicar atualização</string>
   <string name="admin_update_title">Gerenciar atualização do app</string>

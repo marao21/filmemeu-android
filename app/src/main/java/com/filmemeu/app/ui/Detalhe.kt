@@ -87,14 +87,18 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.filmemeu.app.data.Conta
+import com.filmemeu.app.data.FavoritosNuvem
 import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.Item
 import com.filmemeu.app.data.Progresso
 import com.filmemeu.app.data.Temporada
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -125,6 +129,11 @@ fun TelaDetalhe(
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val infantil = Conta.perfil?.infantil == true
+  val perfilId = Conta.perfil?.id
+  val usuarioAtual by Conta.authStateFlow().collectAsStateWithLifecycle(
+    initialValue = runCatching { Firebase.auth.currentUser }.getOrNull()
+  )
+  val uidAtual = usuarioAtual?.uid
 
   var itemAtual by remember(item.id, item.tipo) { mutableStateOf(item) }
   var temporadas by remember(item.id) { mutableStateOf<List<Temporada>>(emptyList()) }
@@ -135,6 +144,16 @@ fun TelaDetalhe(
   var naMinha by remember(item.id) { mutableStateOf(Guardados.estaNaMinha(ctx, item.tipo, item.id)) }
   var episodiosAbertos by remember(item.id) { mutableStateOf(false) }
   var recarregarProgresso by remember(item.id) { mutableIntStateOf(0) }
+
+  LaunchedEffect(item.id, item.tipo, uidAtual, perfilId) {
+    if (uidAtual == null || perfilId == null) {
+      naMinha = Guardados.estaNaMinha(ctx, item.tipo, item.id)
+      return@LaunchedEffect
+    }
+    FavoritosNuvem.observarMinhaLista(ctx, uidAtual, perfilId).collect { lista ->
+      naMinha = lista.any { it.tipo == item.tipo && it.id == item.id }
+    }
+  }
 
   val escopo = rememberCoroutineScope()
 

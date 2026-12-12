@@ -361,8 +361,8 @@ object Guardados {
 
   /* ----- Minha MovFlix ----- */
 
-  fun minha(ctx: Context): List<Item> {
-    val cru = prefs(ctx).getString(gaveta("minha"), null) ?: return emptyList()
+  private fun lerMinhaPorChave(ctx: Context, chave: String): List<Item> {
+    val cru = prefs(ctx).getString(chave, null) ?: return emptyList()
     return try {
       val arr = JSONArray(cru)
       val saida = ArrayList<Item>(arr.length())
@@ -387,15 +387,7 @@ object Guardados {
     }
   }
 
-  fun estaNaMinha(ctx: Context, tipo: Tipo, id: Int): Boolean =
-    minha(ctx).any { it.tipo == tipo && it.id == id }
-
-  /** Entra ou sai da lista, e devolve se ficou dentro. */
-  fun virarNaMinha(ctx: Context, item: Item): Boolean {
-    val lista = minha(ctx).toMutableList()
-    val tinha = lista.removeAll { it.tipo == item.tipo && it.id == item.id }
-    if (!tinha) lista.add(0, item)
-
+  private fun salvarMinhaPorChave(ctx: Context, chave: String, lista: List<Item>) {
     val arr = JSONArray()
     lista.forEach {
       arr.put(
@@ -406,7 +398,37 @@ object Guardados {
           .put("sinopse", it.sinopse)
       )
     }
-    prefs(ctx).edit().putString(gaveta("minha"), arr.toString()).apply()
+    prefs(ctx).edit().putString(chave, arr.toString()).apply()
+  }
+
+  fun minha(ctx: Context): List<Item> =
+    lerMinhaPorChave(ctx, gaveta("minha"))
+
+  internal fun minhaParaPerfil(ctx: Context, perfilId: String): List<Item> =
+    lerMinhaPorChave(ctx, "minha:$perfilId")
+
+  internal fun substituirMinha(ctx: Context, perfilId: String, lista: List<Item>) {
+    salvarMinhaPorChave(ctx, "minha:$perfilId", lista)
+  }
+
+  internal fun jaMigrouMinha(ctx: Context, uid: String, perfilId: String): Boolean =
+    prefs(ctx).getBoolean("minha_migrada_v1:$uid:$perfilId", false)
+
+  internal fun marcarMigradaMinha(ctx: Context, uid: String, perfilId: String) {
+    prefs(ctx).edit().putBoolean("minha_migrada_v1:$uid:$perfilId", true).apply()
+  }
+
+  fun estaNaMinha(ctx: Context, tipo: Tipo, id: Int): Boolean =
+    minha(ctx).any { it.tipo == tipo && it.id == id }
+
+  /** Entra ou sai da lista, e devolve se ficou dentro. */
+  fun virarNaMinha(ctx: Context, item: Item): Boolean {
+    val lista = minha(ctx).toMutableList()
+    val tinha = lista.removeAll { it.tipo == item.tipo && it.id == item.id }
+    if (!tinha) lista.add(0, item)
+
+    salvarMinhaPorChave(ctx, gaveta("minha"), lista)
+    FavoritosNuvem.agendarSyncMinhaLista(ctx, item, adicionado = !tinha)
     return !tinha
   }
 

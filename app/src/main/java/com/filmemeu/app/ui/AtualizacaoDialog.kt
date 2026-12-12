@@ -1,6 +1,10 @@
 package com.filmemeu.app.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -257,6 +264,12 @@ fun ModalAtualizacaoDisponivel(
             }
         ) {
           val abriu = Atualizacao.abrirLinkAtualizacao(ctx, info.urlApk)
+          if (!abriu) {
+            runCatching {
+              val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+              cm?.setPrimaryClip(ClipData.newPlainText("MovFlix APK", info.urlApk))
+            }
+          }
           avisoNavegador = !abriu
         }
 
@@ -294,81 +307,7 @@ fun ModalPublicarAtualizacao(
   atualizacaoPublicada: InfoAtualizacao?,
   aoFechar: () -> Unit
 ) {
-  val ctx = LocalContext.current
-  val escopo = rememberCoroutineScope()
-  val ehTv = rememberEhTv()
-  val inputMode = LocalInputModeManager.current
-  val (versaoLocalCodigo, versaoLocalNome) = remember(ctx) { Atualizacao.versaoInstalada(ctx) }
-
-  var versaoPublicadaAtual by remember(atualizacaoPublicada) { mutableStateOf(atualizacaoPublicada) }
-  val codigoInicial = remember(versaoPublicadaAtual, versaoLocalCodigo) {
-    val base = versaoPublicadaAtual?.versaoCodigo ?: versaoLocalCodigo
-    base.toString()
-  }
-  val nomeInicial = remember(versaoPublicadaAtual, versaoLocalNome) {
-    versaoPublicadaAtual?.versaoNome ?: versaoLocalNome
-  }
-
-  var codigoTexto by remember(codigoInicial) { mutableStateOf(codigoInicial) }
-  var nomeTexto by remember(nomeInicial) { mutableStateOf(nomeInicial) }
-  var urlTexto by remember(versaoPublicadaAtual) { mutableStateOf(versaoPublicadaAtual?.urlApk ?: "") }
-  var notasTexto by remember(versaoPublicadaAtual) { mutableStateOf(versaoPublicadaAtual?.notas ?: "") }
-  var obrigatoria by remember(versaoPublicadaAtual) { mutableStateOf(versaoPublicadaAtual?.obrigatoria ?: false) }
-
-  var salvando by remember { mutableStateOf(false) }
-  var erro by remember { mutableStateOf<String?>(null) }
-  var sucesso by remember { mutableStateOf<String?>(null) }
-
-  val focoCodigo = remember { FocusRequester() }
-  val focoNome = remember { FocusRequester() }
-  val focoUrl = remember { FocusRequester() }
-  val focoNotas = remember { FocusRequester() }
-  val focoObrigatoria = remember { FocusRequester() }
-  val focoPublicar = remember { FocusRequester() }
-  val focoFechar = remember { FocusRequester() }
-
-  BackHandler(enabled = true) {
-    if (!salvando) aoFechar()
-  }
-
-  LaunchedEffect(Unit) {
-    val remoto = Atualizacao.buscar(ctx)
-    if (remoto != null) {
-      versaoPublicadaAtual = remoto
-    }
-    delay(60)
-    if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
-    runCatching { focoCodigo.requestFocus() }
-  }
-
-  fun salvar() {
-    if (salvando) return
-    erro = null
-    sucesso = null
-    val codigo = codigoTexto.trim().toLongOrNull()
-    if (codigo == null || codigo < 1L) {
-      erro = "Informe um número válido no código da versão."
-      return
-    }
-    salvando = true
-    escopo.launch {
-      val res = Atualizacao.publicar(
-        ctx = ctx,
-        versaoCodigo = codigo,
-        versaoNome = nomeTexto,
-        urlApk = urlTexto,
-        notas = notasTexto,
-        obrigatoria = obrigatoria
-      )
-      salvando = false
-      res.onSuccess { publicada ->
-        versaoPublicadaAtual = publicada
-        sucesso = "Publicado no Firestore! Aparelhos abaixo do código ${publicada.versaoCodigo} já verão o botão Atualizar."
-      }.onFailure { falha ->
-        erro = falha.message ?: "Não foi possível publicar a atualização."
-      }
-    }
-  }
+  BackHandler(enabled = true) { aoFechar() }
 
   Box(
     Modifier
@@ -393,191 +332,264 @@ fun ModalPublicarAtualizacao(
         .verticalScroll(rememberScrollState())
         .padding(22.dp)
     ) {
-      Text(
-        stringResource(R.string.admin_update_title),
-        color = Cor.text,
-        fontSize = 20.sp,
-        fontWeight = FontWeight.Black
+      ConteudoPublicarAtualizacao(
+        atualizacaoPublicada = atualizacaoPublicada,
+        mostrarBotaoFechar = true,
+        aoFechar = aoFechar
       )
-      Spacer(Modifier.height(4.dp))
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
+@Composable
+fun ConteudoPublicarAtualizacao(
+  atualizacaoPublicada: InfoAtualizacao?,
+  mostrarBotaoFechar: Boolean = false,
+  focarCampoInicial: Boolean = true,
+  aoFechar: () -> Unit = {}
+) {
+  val ctx = LocalContext.current
+  val escopo = rememberCoroutineScope()
+  val ehTv = rememberEhTv()
+  val inputMode = LocalInputModeManager.current
+  val (versaoLocalCodigo, versaoLocalNome) = remember(ctx) { Atualizacao.versaoInstalada(ctx) }
+
+  var versaoPublicadaAtual by remember(atualizacaoPublicada) { mutableStateOf(atualizacaoPublicada) }
+  var versaoGitHubRepo by remember { mutableStateOf<InfoAtualizacao?>(null) }
+  var carregandoGitHub by remember { mutableStateOf(true) }
+  var mostrarManual by remember { mutableStateOf(false) }
+
+  val codigoInicial = remember(versaoPublicadaAtual, versaoLocalCodigo) {
+    val publicado = versaoPublicadaAtual?.versaoCodigo ?: 0L
+    if (publicado > versaoLocalCodigo) publicado.toString() else (versaoLocalCodigo + 1L).toString()
+  }
+  val nomeInicial = remember(versaoPublicadaAtual, versaoLocalNome, versaoLocalCodigo) {
+    val publicado = versaoPublicadaAtual?.versaoCodigo ?: 0L
+    if (publicado > versaoLocalCodigo) {
+      versaoPublicadaAtual?.versaoNome ?: versaoLocalNome
+    } else {
+      versaoLocalNome
+    }
+  }
+
+  var codigoTexto by remember(codigoInicial) { mutableStateOf(codigoInicial) }
+  var nomeTexto by remember(nomeInicial) { mutableStateOf(nomeInicial) }
+  var urlTexto by remember(versaoPublicadaAtual) {
+    mutableStateOf(
+      versaoPublicadaAtual?.urlApk?.takeIf { it.isNotBlank() }?.let { Atualizacao.normalizarUrlApk(it) }
+        ?: Atualizacao.URL_APK_PADRAO
+    )
+  }
+  var notasTexto by remember(versaoPublicadaAtual) { mutableStateOf(versaoPublicadaAtual?.notas ?: "") }
+  var obrigatoria by remember(versaoPublicadaAtual) { mutableStateOf(versaoPublicadaAtual?.obrigatoria ?: false) }
+
+  var salvando by remember { mutableStateOf(false) }
+  var erro by remember { mutableStateOf<String?>(null) }
+  var sucesso by remember { mutableStateOf<String?>(null) }
+
+  val focoSincronizar = remember { FocusRequester() }
+  val focoToggleManual = remember { FocusRequester() }
+  val focoCodigo = remember { FocusRequester() }
+  val focoNome = remember { FocusRequester() }
+  val focoUrl = remember { FocusRequester() }
+  val focoNotas = remember { FocusRequester() }
+  val focoObrigatoria = remember { FocusRequester() }
+  val focoPublicar = remember { FocusRequester() }
+  val focoFechar = remember { FocusRequester() }
+
+  LaunchedEffect(focarCampoInicial) {
+    val remoto = Atualizacao.buscar(ctx)
+    if (remoto != null) {
+      versaoPublicadaAtual = remoto
+    }
+    val gh = runCatching {
+      Atualizacao.consultarGitHubCompleto(
+        versaoLocalCodigo = versaoLocalCodigo,
+        instaladoEmMs = 0L
+      ).versaoRealRepo
+    }.getOrNull()
+    versaoGitHubRepo = gh
+    carregandoGitHub = false
+    if (focarCampoInicial) {
+      delay(60)
+      if (ehTv) runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
+      runCatching {
+        if (gh != null) focoSincronizar.requestFocus() else focoToggleManual.requestFocus()
+      }
+    }
+  }
+
+  fun salvar() {
+    if (salvando) return
+    erro = null
+    sucesso = null
+    val codigo = codigoTexto.trim().toLongOrNull()
+    if (codigo == null || codigo < 1L) {
+      erro = "Informe um número válido no código da versão."
+      return
+    }
+    salvando = true
+    escopo.launch {
+      val res = Atualizacao.publicar(
+        ctx = ctx,
+        versaoCodigo = codigo,
+        versaoNome = nomeTexto,
+        urlApk = urlTexto,
+        notas = notasTexto,
+        obrigatoria = obrigatoria
+      )
+      salvando = false
+      res.onSuccess { publicada ->
+        versaoPublicadaAtual = publicada
+        sucesso = "Publicado no Firestore! Aparelhos abaixo do código ${publicada.versaoCodigo} verão o aviso."
+      }.onFailure { falha ->
+        erro = falha.message ?: "Não foi possível publicar a atualização."
+      }
+    }
+  }
+
+  fun sincronizarComGitHub() {
+    val gh = versaoGitHubRepo
+    if (gh == null) {
+      erro = "Não foi possível ler a versão do GitHub agora. Tente novamente em instantes."
+      return
+    }
+    if (salvando) return
+    erro = null
+    sucesso = null
+    salvando = true
+    escopo.launch {
+      val res = Atualizacao.publicar(
+        ctx = ctx,
+        versaoCodigo = gh.versaoCodigo,
+        versaoNome = gh.versaoNome,
+        urlApk = Atualizacao.URL_APK_PADRAO,
+        notas = gh.notas,
+        obrigatoria = false
+      )
+      salvando = false
+      res.onSuccess { publicada ->
+        versaoPublicadaAtual = publicada
+        codigoTexto = publicada.versaoCodigo.toString()
+        nomeTexto = publicada.versaoNome
+        urlTexto = publicada.urlApk
+        notasTexto = publicada.notas
+        obrigatoria = false
+        sucesso = "Sincronizado com o GitHub! Firestore agora aponta para v${publicada.versaoNome} (código ${publicada.versaoCodigo})."
+      }.onFailure { falha ->
+        erro = falha.message ?: "Não foi possível sincronizar com o GitHub."
+      }
+    }
+  }
+
+  val firestoreMaiorQueGitHub = versaoPublicadaAtual != null &&
+    versaoGitHubRepo != null &&
+    versaoPublicadaAtual!!.versaoCodigo > versaoGitHubRepo!!.versaoCodigo
+
+  Column(Modifier.fillMaxWidth()) {
+    Text(
+      stringResource(R.string.admin_update_title),
+      color = Cor.text,
+      fontSize = 18.sp,
+      fontWeight = FontWeight.Black
+    )
+    Spacer(Modifier.height(10.dp))
+
+    Column(
+      Modifier
+        .fillMaxWidth()
+        .border(1.dp, Cor.lineSoft, raio8)
+        .background(Cor.bg, raio8)
+        .padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
       Text(
-        "Versão deste aparelho: v$versaoLocalNome (código $versaoLocalCodigo)",
+        "Neste aparelho: v$versaoLocalNome (código $versaoLocalCodigo)",
         color = Cor.accent,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold
+      )
+      Text(
+        when {
+          carregandoGitHub -> "No GitHub (apk-latest): consultando..."
+          versaoGitHubRepo != null ->
+            "No GitHub (apk-latest): v${versaoGitHubRepo!!.versaoNome} (código ${versaoGitHubRepo!!.versaoCodigo})"
+          else -> "No GitHub (apk-latest): não encontrado no momento"
+        },
+        color = Color(0xFF93C5FD),
         fontSize = 13.sp,
         fontWeight = FontWeight.SemiBold
       )
       Text(
         if (versaoPublicadaAtual != null) {
-          "Ativo no Firestore: v${versaoPublicadaAtual!!.versaoNome} (código ${versaoPublicadaAtual!!.versaoCodigo})"
+          val alerta = if (firestoreMaiorQueGitHub) " (maior que o APK no GitHub)" else ""
+          "No Firestore: v${versaoPublicadaAtual!!.versaoNome} (código ${versaoPublicadaAtual!!.versaoCodigo})$alerta"
         } else {
-          "Ativo no Firestore: nenhuma versão publicada ainda"
+          "No Firestore: nenhuma versão salva"
         },
-        color = Cor.muted,
-        fontSize = 12.5.sp
+        color = if (firestoreMaiorQueGitHub) Cor.warn else Cor.muted,
+        fontSize = 12.5.sp,
+        fontWeight = if (firestoreMaiorQueGitHub) FontWeight.SemiBold else FontWeight.Normal
       )
+    }
 
-      Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(10.dp))
 
-      Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-      ) {
-        Campo(
-          rotulo = "Código da versão",
-          valor = codigoTexto,
-          aoMudar = { if (it.length <= 7 && it.all { ch -> ch.isDigit() }) codigoTexto = it },
-          modifier = Modifier
-            .weight(1f)
-            .testTag("admin_version_code_input")
-            .focusRequester(focoCodigo)
-            .focusProperties {
-              right = focoNome
-              down = focoUrl
-            },
-          dica = "${versaoLocalCodigo + 1}",
-          numero = true,
-          compacto = true,
-          acaoDoTeclado = ImeAction.Next
-        )
-        Campo(
-          rotulo = "Nome da versão",
-          valor = nomeTexto,
-          aoMudar = { if (it.length <= 30) nomeTexto = it },
-          modifier = Modifier
-            .weight(1f)
-            .testTag("admin_version_name_input")
-            .focusRequester(focoNome)
-            .focusProperties {
-              left = focoCodigo
-              down = focoUrl
-            },
-          dica = "4.1",
-          compacto = true,
-          acaoDoTeclado = ImeAction.Next
-        )
-      }
+    Column(
+      Modifier
+        .fillMaxWidth()
+        .border(1.dp, Cor.accent.copy(alpha = 0.35f), raio8)
+        .background(Color(0x1A38BDF8), raio8)
+        .padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+      Text(
+        "Atualização 100% automática via GitHub",
+        color = Color(0xFFBAE6FD),
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold
+      )
+      Text(
+        "Quando você subir um novo código no repositório Git, o GitHub gera o APK em apk-latest e todos os aparelhos detectam a atualização sozinhos — sem precisar preencher este formulário.",
+        color = Color(0xFF93C5FD),
+        fontSize = 12.sp,
+        lineHeight = 17.sp
+      )
+    }
 
+    if (firestoreMaiorQueGitHub) {
       Spacer(Modifier.height(10.dp))
-
-      Campo(
-        rotulo = "Link do APK / Download",
-        valor = urlTexto,
-        aoMudar = { if (it.length <= 500) urlTexto = it },
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("admin_apk_url_input")
-          .focusRequester(focoUrl)
-          .focusProperties {
-            up = focoCodigo
-            down = focoNotas
-          },
-        dica = "https://seusite.com/movflix.apk",
-        compacto = true,
-        acaoDoTeclado = ImeAction.Next
+      Text(
+        "O Firestore está marcando código ${versaoPublicadaAtual!!.versaoCodigo}, mas o APK do GitHub está em ${versaoGitHubRepo!!.versaoCodigo}. Toque abaixo para corrigir agora.",
+        color = Cor.warn,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold
       )
+    }
 
-      Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(12.dp))
 
-      Campo(
-        rotulo = "Novidades (opcional)",
-        valor = notasTexto,
-        aoMudar = { if (it.length <= 500) notasTexto = it },
+    FlowRow(
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Botao(
+        texto = if (salvando) "Sincronizando..." else "Sincronizar Firestore com GitHub",
+        jeito = Jeito.PRIMARIO,
+        ligado = !salvando && versaoGitHubRepo != null,
         modifier = Modifier
-          .fillMaxWidth()
-          .testTag("admin_notes_input")
-          .focusRequester(focoNotas)
+          .testTag("admin_sync_github_button")
+          .focusRequester(focoSincronizar)
           .focusProperties {
-            up = focoUrl
-            down = focoObrigatoria
-          },
-        dica = "Correções de legenda e melhorias no player",
-        compacto = true,
-        acaoDoTeclado = ImeAction.Done,
-        aoEnviar = { salvar() }
-      )
-
-      Spacer(Modifier.height(12.dp))
-
-      val fonteToggle = remember { MutableInteractionSource() }
-      val focadoToggle by fonteToggle.collectIsFocusedAsState()
-      val hoveredToggle by fonteToggle.collectIsHoveredAsState()
-      val destaqueToggle = focadoToggle || hoveredToggle
-
-      Row(
-        Modifier
-          .testTag("admin_mandatory_toggle")
-          .focusRequester(focoObrigatoria)
-          .focusProperties {
-            up = focoNotas
-            down = focoPublicar
+            down = focoToggleManual
+            if (mostrarBotaoFechar) right = focoFechar
           }
-          .clip(raio8)
-          .background(if (obrigatoria) Color(0x3338BDF8) else Cor.bg, raio8)
-          .border(
-            width = if (destaqueToggle) 2.dp else 1.dp,
-            color = if (destaqueToggle) Color.White else if (obrigatoria) Cor.accent else Cor.lineSoft,
-            shape = raio8
-          )
-          .hoverable(interactionSource = fonteToggle)
-          .focusable(interactionSource = fonteToggle)
-          .clickable(interactionSource = fonteToggle, indication = null) { obrigatoria = !obrigatoria }
-          .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
       ) {
-        Icon(
-          imageVector = Icons.Rounded.CheckCircle,
-          contentDescription = null,
-          tint = if (obrigatoria) Cor.accent else Cor.muted,
-          modifier = Modifier.size(18.dp)
-        )
-        Text(
-          if (obrigatoria) "${stringResource(R.string.admin_update_mandatory)}: Sim" else "${stringResource(R.string.admin_update_mandatory)}: Não",
-          color = Cor.text,
-          fontSize = 13.5.sp,
-          fontWeight = FontWeight.SemiBold
-        )
+        sincronizarComGitHub()
       }
 
-      if (erro != null) {
-        Spacer(Modifier.height(10.dp))
-        Text(erro!!, color = Cor.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-      }
-
-      if (sucesso != null) {
-        Spacer(Modifier.height(10.dp))
-        Text(sucesso!!, color = Cor.mp4, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-      }
-
-      Spacer(Modifier.height(18.dp))
-
-      FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-      ) {
-        Botao(
-          texto = if (salvando) "Publicando..." else stringResource(R.string.admin_update_publish),
-          jeito = Jeito.PRIMARIO,
-          ligado = !salvando,
-          modifier = Modifier
-            .testTag("admin_publish_update_button")
-            .focusRequester(focoPublicar)
-            .focusProperties {
-              up = focoObrigatoria
-              right = focoFechar
-            }
-            .onPreviewKeyEvent { ev ->
-              if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
-                runCatching { focoFechar.requestFocus() }
-                true
-              } else {
-                false
-              }
-            }
-        ) {
-          salvar()
-        }
-
+      if (mostrarBotaoFechar && !mostrarManual) {
         Botao(
           texto = stringResource(R.string.admin_update_close),
           jeito = Jeito.FANTASMA,
@@ -585,28 +597,305 @@ fun ModalPublicarAtualizacao(
           modifier = Modifier
             .testTag("admin_close_update_button")
             .focusRequester(focoFechar)
-            .focusProperties {
-              up = focoObrigatoria
-              left = focoPublicar
-            }
-            .onPreviewKeyEvent { ev ->
-              if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                runCatching { focoPublicar.requestFocus() }
-                true
-              } else {
-                false
-              }
-            }
+            .focusProperties { left = focoSincronizar }
         ) {
           aoFechar()
         }
+      }
 
-        if (salvando) {
-          Spacer(Modifier.width(4.dp))
-          Rodinha(
-            modifier = Modifier.align(Alignment.CenterVertically),
-            tamanho = 22
+      if (salvando && !mostrarManual) {
+        Spacer(Modifier.width(4.dp))
+        Rodinha(
+          modifier = Modifier.align(Alignment.CenterVertically),
+          tamanho = 22
+        )
+      }
+    }
+
+    if (erro != null && !mostrarManual) {
+      Spacer(Modifier.height(10.dp))
+      Text(erro!!, color = Cor.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+
+    if (sucesso != null && !mostrarManual) {
+      Spacer(Modifier.height(10.dp))
+      Text(sucesso!!, color = Cor.mp4, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+
+    Spacer(Modifier.height(14.dp))
+
+    val fonteManual = remember { MutableInteractionSource() }
+    val focadoManual by fonteManual.collectIsFocusedAsState()
+    val hoveredManual by fonteManual.collectIsHoveredAsState()
+    val destaqueManual = focadoManual || hoveredManual
+
+    Row(
+      Modifier
+        .fillMaxWidth()
+        .heightIn(min = 48.dp)
+        .testTag("admin_toggle_manual_update")
+        .focusRequester(focoToggleManual)
+        .focusProperties {
+          up = focoSincronizar
+          if (mostrarManual) down = focoCodigo
+        }
+        .clip(raio8)
+        .background(Cor.bg, raio8)
+        .border(
+          width = if (destaqueManual) 2.dp else 1.dp,
+          color = if (destaqueManual) Color.White else Cor.lineSoft,
+          shape = raio8
+        )
+        .hoverable(interactionSource = fonteManual)
+        .focusable(interactionSource = fonteManual)
+        .clickable(interactionSource = fonteManual, indication = null) {
+          mostrarManual = !mostrarManual
+        }
+        .padding(horizontal = 12.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+      Text(
+        "Ajuste manual (opcional)",
+        color = Cor.muted,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold
+      )
+      Icon(
+        imageVector = if (mostrarManual) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+        contentDescription = null,
+        tint = Cor.muted,
+        modifier = Modifier.size(20.dp)
+      )
+    }
+
+    AnimatedVisibility(visible = mostrarManual) {
+      Column(Modifier.fillMaxWidth()) {
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+          Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Campo(
+            rotulo = "Código da versão",
+            valor = codigoTexto,
+            aoMudar = { if (it.length <= 7 && it.all { ch -> ch.isDigit() }) codigoTexto = it },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("admin_version_code_input")
+              .focusRequester(focoCodigo)
+              .focusProperties {
+                up = focoToggleManual
+                right = focoNome
+                down = focoUrl
+              },
+            dica = "${versaoLocalCodigo + 1}",
+            numero = true,
+            compacto = true,
+            acaoDoTeclado = ImeAction.Next
           )
+          Campo(
+            rotulo = "Nome da versão",
+            valor = nomeTexto,
+            aoMudar = { if (it.length <= 30) nomeTexto = it },
+            modifier = Modifier
+              .weight(1f)
+              .testTag("admin_version_name_input")
+              .focusRequester(focoNome)
+              .focusProperties {
+                up = focoToggleManual
+                left = focoCodigo
+                down = focoUrl
+              },
+            dica = versaoLocalNome,
+            compacto = true,
+            acaoDoTeclado = ImeAction.Next
+          )
+        }
+
+        val codigoDigitado = codigoTexto.trim().toLongOrNull() ?: 0L
+        if (codigoDigitado in 1L..versaoLocalCodigo) {
+          Spacer(Modifier.height(10.dp))
+          Column(
+            Modifier
+              .fillMaxWidth()
+              .border(1.dp, Cor.warn.copy(alpha = 0.55f), raio8)
+              .background(Color(0x26FBBF24), raio8)
+              .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            Text(
+              "Atenção: este aparelho já está no código $versaoLocalCodigo (v$versaoLocalNome). Com o código $codigoDigitado, aparelhos em $codigoDigitado ou acima não serão notificados.",
+              color = Cor.warn,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.SemiBold
+            )
+            BotaoTexto("Usar próximo código (${versaoLocalCodigo + 1L})", tamanho = 13) {
+              codigoTexto = (versaoLocalCodigo + 1L).toString()
+            }
+          }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Campo(
+          rotulo = "Link do APK / Download",
+          valor = urlTexto,
+          aoMudar = { if (it.length <= 500) urlTexto = it },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_apk_url_input")
+            .focusRequester(focoUrl)
+            .focusProperties {
+              up = focoCodigo
+              down = focoNotas
+            },
+          dica = Atualizacao.URL_APK_PADRAO,
+          compacto = true,
+          acaoDoTeclado = ImeAction.Next
+        )
+        if (Atualizacao.normalizarUrlApk(urlTexto) != Atualizacao.URL_APK_PADRAO) {
+          Spacer(Modifier.height(4.dp))
+          BotaoTexto("Usar link oficial (.apk)", tamanho = 13) {
+            urlTexto = Atualizacao.URL_APK_PADRAO
+          }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Campo(
+          rotulo = "Novidades (opcional)",
+          valor = notasTexto,
+          aoMudar = { if (it.length <= 500) notasTexto = it },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_notes_input")
+            .focusRequester(focoNotas)
+            .focusProperties {
+              up = focoUrl
+              down = focoObrigatoria
+            },
+          dica = "Correções de legenda e melhorias no player",
+          compacto = true,
+          acaoDoTeclado = ImeAction.Done,
+          aoEnviar = { salvar() }
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        val fonteToggle = remember { MutableInteractionSource() }
+        val focadoToggle by fonteToggle.collectIsFocusedAsState()
+        val hoveredToggle by fonteToggle.collectIsHoveredAsState()
+        val destaqueToggle = focadoToggle || hoveredToggle
+
+        Row(
+          Modifier
+            .testTag("admin_mandatory_toggle")
+            .focusRequester(focoObrigatoria)
+            .focusProperties {
+              up = focoNotas
+              down = focoPublicar
+            }
+            .clip(raio8)
+            .background(if (obrigatoria) Color(0x3338BDF8) else Cor.bg, raio8)
+            .border(
+              width = if (destaqueToggle) 2.dp else 1.dp,
+              color = if (destaqueToggle) Color.White else if (obrigatoria) Cor.accent else Cor.lineSoft,
+              shape = raio8
+            )
+            .hoverable(interactionSource = fonteToggle)
+            .focusable(interactionSource = fonteToggle)
+            .clickable(interactionSource = fonteToggle, indication = null) { obrigatoria = !obrigatoria }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.CheckCircle,
+            contentDescription = null,
+            tint = if (obrigatoria) Cor.accent else Cor.muted,
+            modifier = Modifier.size(18.dp)
+          )
+          Text(
+            if (obrigatoria) "${stringResource(R.string.admin_update_mandatory)}: Sim" else "${stringResource(R.string.admin_update_mandatory)}: Não",
+            color = Cor.text,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold
+          )
+        }
+
+        if (erro != null) {
+          Spacer(Modifier.height(10.dp))
+          Text(erro!!, color = Cor.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        if (sucesso != null) {
+          Spacer(Modifier.height(10.dp))
+          Text(sucesso!!, color = Cor.mp4, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Botao(
+            texto = if (salvando) "Publicando..." else stringResource(R.string.admin_update_publish),
+            jeito = Jeito.PRIMARIO,
+            ligado = !salvando,
+            modifier = Modifier
+              .testTag("admin_publish_update_button")
+              .focusRequester(focoPublicar)
+              .focusProperties {
+                up = focoObrigatoria
+                if (mostrarBotaoFechar) right = focoFechar
+              }
+              .onPreviewKeyEvent { ev ->
+                if (mostrarBotaoFechar && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
+                  runCatching { focoFechar.requestFocus() }
+                  true
+                } else {
+                  false
+                }
+              }
+          ) {
+            salvar()
+          }
+
+          if (mostrarBotaoFechar) {
+            Botao(
+              texto = stringResource(R.string.admin_update_close),
+              jeito = Jeito.FANTASMA,
+              ligado = !salvando,
+              modifier = Modifier
+                .testTag("admin_close_update_button")
+                .focusRequester(focoFechar)
+                .focusProperties {
+                  up = focoObrigatoria
+                  left = focoPublicar
+                }
+                .onPreviewKeyEvent { ev ->
+                  if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                    runCatching { focoPublicar.requestFocus() }
+                    true
+                  } else {
+                    false
+                  }
+                }
+            ) {
+              aoFechar()
+            }
+          }
+
+          if (salvando) {
+            Spacer(Modifier.width(4.dp))
+            Rodinha(
+              modifier = Modifier.align(Alignment.CenterVertically),
+              tamanho = 22
+            )
+          }
         }
       }
     }

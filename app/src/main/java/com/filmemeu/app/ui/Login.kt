@@ -73,8 +73,7 @@ private object GoogleCores {
 fun TelaLogin(
   aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
   aoMudarCarregando: (Boolean) -> Unit = {},
-  aoEntrar: () -> Unit,
-  aoContinuarSemLogin: (() -> Unit)? = null
+  aoEntrar: () -> Unit
 ) {
   val ctx = LocalContext.current
   val escopo = rememberCoroutineScope()
@@ -125,7 +124,7 @@ fun TelaLogin(
     }
   }
 
-  val subtitulo = "Conecte sua conta Google para sincronizar seus perfis e continuar de onde parou em qualquer aparelho."
+  val subtitulo = "Entre com sua conta Google para acessar seus perfis, favoritos e continuar de onde parou em qualquer aparelho."
 
   BoxWithConstraints(
     Modifier
@@ -170,22 +169,6 @@ fun TelaLogin(
             .focusRequester(focoBotaoGoogle)
         ) {
           entrarComGoogle()
-        }
-
-        if (aoContinuarSemLogin != null) {
-          Spacer(Modifier.height(if (alturaCompacta) 10.dp else 12.dp))
-          Botao(
-            texto = "Continuar sem login",
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(min = 48.dp)
-              .testTag("skip_login_button"),
-            jeito = Jeito.COMUM,
-            pequeno = alturaCompacta,
-            ligado = !trabalhando
-          ) {
-            aoContinuarSemLogin()
-          }
         }
 
         if (recado != null) {

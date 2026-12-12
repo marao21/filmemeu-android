@@ -71,14 +71,18 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.filmemeu.app.data.Conta
+import com.filmemeu.app.data.FavoritosNuvem
 import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.Item
 import com.filmemeu.app.data.Progresso
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
 import com.filmemeu.app.data.TrailerInfo
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -122,6 +126,10 @@ fun TelaShorts(
   val escopo = rememberCoroutineScope()
   val perfilId = Conta.perfil?.id
   val infantil = Conta.perfil?.infantil == true
+  val usuarioAtual by Conta.authStateFlow().collectAsStateWithLifecycle(
+    initialValue = runCatching { Firebase.auth.currentUser }.getOrNull()
+  )
+  val uidAtual = usuarioAtual?.uid
 
   val clipes = remember(sessaoCatalogo, perfilId) { mutableStateListOf<ClipeShort>() }
   val vistosChaves = remember(sessaoCatalogo, perfilId) { HashSet<String>() }
@@ -133,6 +141,24 @@ fun TelaShorts(
 
   val detalhesCarregados = remember(sessaoCatalogo, perfilId) { mutableStateMapOf<String, Item>() }
   val salvosPorChave = remember(sessaoCatalogo, perfilId) { mutableStateMapOf<String, Boolean>() }
+
+  LaunchedEffect(sessaoCatalogo, uidAtual, perfilId) {
+    if (uidAtual == null || perfilId == null) {
+      val chavesLocais = Guardados.minha(ctx).map { "${it.tipo.chave}:${it.id}" }.toSet()
+      salvosPorChave.keys.toList().forEach { chave ->
+        salvosPorChave[chave] = chave in chavesLocais
+      }
+      chavesLocais.forEach { salvosPorChave[it] = true }
+      return@LaunchedEffect
+    }
+    FavoritosNuvem.observarMinhaLista(ctx, uidAtual, perfilId).collect { listaNuvem ->
+      val chavesNuvem = listaNuvem.map { "${it.tipo.chave}:${it.id}" }.toSet()
+      salvosPorChave.keys.toList().forEach { chave ->
+        salvosPorChave[chave] = chave in chavesNuvem
+      }
+      chavesNuvem.forEach { salvosPorChave[it] = true }
+    }
+  }
 
   DisposableEffect(lifecycleOwner) {
     val obs = LifecycleEventObserver { _, evento ->

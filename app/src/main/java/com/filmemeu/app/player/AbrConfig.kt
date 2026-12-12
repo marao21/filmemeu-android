@@ -54,10 +54,10 @@ object AbrConfig {
   const val TARGET_BUFFER_BYTES_POUCA_RAM = 16 * 1024 * 1024
 
   // Parametros de adaptacao do bitrate (ABR)
-  const val TEMPO_SUBIR_QUALIDADE_MS = 10_000 // Sobe qualidade apos 10s de banda folgada
-  const val TEMPO_DESCER_QUALIDADE_MS = 2_500 // Cai rapido (2.5s) se a rede oscilar para nao travar
+  const val TEMPO_SUBIR_QUALIDADE_MS = 14_000 // Sobe qualidade apos 14s de banda folgada
+  const val TEMPO_DESCER_QUALIDADE_MS = 1_800 // Cai rapido (1.8s) se a rede oscilar para nao travar
   const val MIN_RETER_AO_DESCARTAR_MS = 15_000
-  const val FRACAO_BANDA = 0.70f // Usa ate 70% da banda medida para manter margem de seguranca
+  const val FRACAO_BANDA = 0.65f // Usa ate 65% da banda medida para manter folga e evitar engasgos
   const val BITRATE_INICIAL_BPS = 2_500_000L // Estimativa inicial (~720p) antes da primeira medicao
 
   fun ehDispositivoPoucaRam(ctx: Context): Boolean {
@@ -185,12 +185,27 @@ object AbrConfig {
   fun aplicarQualidadeVideo(
     seletor: DefaultTrackSelector,
     opcao: OpcaoQualidadeVideo?,
-    poucaRam: Boolean
+    poucaRam: Boolean,
+    tetoAlturaAuto: Int? = null
   ) {
+    val alturaMaxPermitida = if (tetoAlturaAuto != null && tetoAlturaAuto > 0) {
+      minOf(maxAltura(poucaRam), tetoAlturaAuto)
+    } else {
+      maxAltura(poucaRam)
+    }
+    val larguraMaxPermitida = when {
+      alturaMaxPermitida <= 360 -> 640
+      alturaMaxPermitida <= 480 -> 854
+      alturaMaxPermitida <= 720 -> 1280
+      else -> maxLargura(poucaRam)
+    }
     val builder = seletor.buildUponParameters()
       .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-      .setMinVideoSize(MIN_LARGURA, MIN_ALTURA)
-      .setMaxVideoSize(maxLargura(poucaRam), maxAltura(poucaRam))
+      .setMinVideoSize(
+        minOf(MIN_LARGURA, larguraMaxPermitida),
+        minOf(MIN_ALTURA, alturaMaxPermitida)
+      )
+      .setMaxVideoSize(larguraMaxPermitida, alturaMaxPermitida)
       .setExceedVideoConstraintsIfNecessary(true)
 
     if (opcao != null && opcao.id != ID_AUTO && opcao.grupo != null && opcao.indiceFaixa >= 0) {
@@ -198,7 +213,86 @@ object AbrConfig {
     }
     seletor.parameters = builder.build()
   }
+
+  /**
+   * Seleciona automaticamente o proximo degrau de qualidade abaixo do atual
+   * (ex.: 1080p -> 720p -> 480p -> 360p) quando ha multiplas resolucoes no stream.
+   */
+  fun proximoDegrauQualidadeInferior(
+    qualidadesDisponiveis: List<OpcaoQualidadeVideo>,
+    qualidadeSelecionadaId: String,
+    qualidadeAtualTexto: String,
+    tetoAlturaAuto: Int?
+  ): DegrauQualidade? {
+    val degraus = qualidadesDisponiveis
+      .filter { it.id != ID_AUTO && it.altura > 0 }
+      .sortedByDescending { it.altura }
+    if (degraus.size < 2) return null
+
+    val alturaSelecionada = qualidadesDisponiveis
+      .firstOrNull { it.id == qualidadeSelecionadaId && it.altura > 0 }
+      ?.altura
+    val alturaDetectadaTexto = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
+      .find(qualidadeAtualTexto)
+      ?.groupValues?.getOrNull(1)
+      ?.toIntOrNull()
+    val alturaReferencia = listOfNotNull(
+      alturaSelecionada,
+      alturaDetectadaTexto,
+      tetoAlturaAuto
+    ).minOrNull() ?: degraus.first().altura
+
+    val proximo = degraus.firstOrNull { it.altura < alturaReferencia }
+      ?: (if (qualidadeSelecionadaId == ID_AUTO && tetoAlturaAuto == null) degraus.getOrNull(1) else null)
+      ?: return null
+
+    return DegrauQualidade(
+      opcao = proximo,
+      altura = proximo.altura,
+      rotulo = proximo.rotulo
+    )
+  }
+
+  /**
+   * Politica automatica de recuperacao quando o video comeca a travar:
+   * 1) Primeiro tenta mudar para outro servidor/espelho disponivel;
+   * 2) Se continuar travando apos a troca (ou se nao houver outro servidor), reduz a qualidade;
+   * 3) Se ja estiver na menor qualidade, tenta outros espelhos restantes ou renova as fontes.
+   */
+  fun decidirAcaoTravamento(
+    aoVivo: Boolean,
+    temOutroServidorDisponivel: Boolean,
+    trocasServidorAutomaticas: Int,
+    temQualidadeInferior: Boolean,
+    jaTentouErroFatal: Boolean = false
+  ): AcaoTravamento {
+    if (jaTentouErroFatal || aoVivo) {
+      return when {
+        temOutroServidorDisponivel -> AcaoTravamento.TROCAR_SERVIDOR
+        temQualidadeInferior -> AcaoTravamento.REDUZIR_QUALIDADE
+        else -> AcaoTravamento.TENTAR_RENOVAR
+      }
+    }
+    return when {
+      trocasServidorAutomaticas == 0 && temOutroServidorDisponivel -> AcaoTravamento.TROCAR_SERVIDOR
+      temQualidadeInferior -> AcaoTravamento.REDUZIR_QUALIDADE
+      temOutroServidorDisponivel -> AcaoTravamento.TROCAR_SERVIDOR
+      else -> AcaoTravamento.TENTAR_RENOVAR
+    }
+  }
 }
+
+enum class AcaoTravamento {
+  TROCAR_SERVIDOR,
+  REDUZIR_QUALIDADE,
+  TENTAR_RENOVAR
+}
+
+data class DegrauQualidade(
+  val opcao: OpcaoQualidadeVideo,
+  val altura: Int,
+  val rotulo: String
+)
 
 data class OpcaoQualidadeVideo(
   val id: String,
