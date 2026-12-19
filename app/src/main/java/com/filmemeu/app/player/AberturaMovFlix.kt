@@ -51,6 +51,7 @@ import kotlin.math.roundToInt
 fun AberturaMovFlix(
   videoPronto: Boolean,
   compacto: Boolean,
+  esperaMaximaMs: Long = 0L,
   aoComecarZoom: () -> Unit,
   aoTerminar: () -> Unit
 ) {
@@ -79,29 +80,35 @@ fun AberturaMovFlix(
     // Fase 1: aparece "MovFlix" completo com presenca cinematografica.
     entrada.animateTo(
       targetValue = 1f,
-      animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+      animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
     )
 
     // Mantem o nome completo "MovFlix" pulsando ate o video/tela estar pronto para entrar.
     esperandoVideo = true
     if (!prontoAtual) {
-      snapshotFlow { prontoAtual }.first { it }
+      if (esperaMaximaMs > 0L) {
+        kotlinx.coroutines.withTimeoutOrNull(esperaMaximaMs) {
+          snapshotFlow { prontoAtual }.first { it }
+        }
+      } else {
+        snapshotFlow { prontoAtual }.first { it }
+      }
     } else {
-      delay(320)
+      delay(120)
     }
     esperandoVideo = false
 
     // Fase 2: ao entrar, recolhe "ovFlix" para o "M" e ja faz o zoom direto para dentro.
     recolherNome.animateTo(
       targetValue = 1f,
-      animationSpec = tween(durationMillis = 360, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f))
+      animationSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f))
     )
 
     // Fase 3: inicia o video e faz o zoom estilo Netflix atraves do "M".
     aoZoomAtual()
     zoomM.animateTo(
       targetValue = 1f,
-      animationSpec = tween(durationMillis = 560, easing = CubicBezierEasing(0.35f, 0f, 0.15f, 1f))
+      animationSpec = tween(durationMillis = 320, easing = CubicBezierEasing(0.35f, 0f, 0.15f, 1f))
     )
     aoTerminarAtual()
   }

@@ -161,27 +161,133 @@ object Guardados {
     ed.apply()
   }
 
+  private fun chaveSerieFinalizada(tipo: Tipo, id: Int): String =
+    gaveta("serie_finalizada:${tipo.chave}:$id")
+
+  private data class SerieFinalizadaInfo(
+    val temporada: Int,
+    val episodio: Int,
+    val quando: Long
+  )
+
+  private fun lerSerieFinalizada(ctx: Context, tipo: Tipo, id: Int): SerieFinalizadaInfo? {
+    val cru = prefs(ctx).getString(chaveSerieFinalizada(tipo, id), null) ?: return null
+    return try {
+      val o = JSONObject(cru)
+      SerieFinalizadaInfo(
+        temporada = o.optInt("temporada", 1).coerceAtLeast(1),
+        episodio = o.optInt("episodio", 1).coerceAtLeast(1),
+        quando = o.optLong("quando", 0L)
+      )
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  internal fun ehUltimoEpisodioSerie(
+    temporada: Int,
+    episodio: Int,
+    temporadas: List<Temporada>
+  ): Boolean {
+    if (temporadas.isEmpty()) return false
+    if (temporadas.any { it.numero > temporada }) return false
+    val tempAtual = temporadas.firstOrNull { it.numero == temporada } ?: return false
+    return tempAtual.episodios > 0 && episodio >= tempAtual.episodios
+  }
+
+  internal fun deveExibirEmContinuar(
+    marca: Marca,
+    serieFinalizada: Boolean = false
+  ): Boolean {
+    val fracao = marca.fracao
+    return if (marca.tipo.ehSerie) {
+      !serieFinalizada && (marca.posicao >= 1_000L || fracao >= 0.01f || marca.terminou)
+    } else {
+      marca.posicao >= 1_000L && fracao < 0.95f && !marca.terminou
+    }
+  }
+
+  internal fun deveIgnorarPorFinalizacao(
+    m: Marca,
+    finalizadaTemporada: Int,
+    finalizadaEpisodio: Int,
+    finalizadaQuando: Long
+  ): Boolean {
+    if (!m.tipo.ehSerie) return false
+    if (m.temporada == finalizadaTemporada && m.episodio == finalizadaEpisodio) {
+      return (m.terminou || m.fracao >= 0.90f) || m.quando <= finalizadaQuando
+    }
+    return m.quando <= finalizadaQuando
+  }
+
+  private fun foiIgnoradaPorFinalizacao(ctx: Context, m: Marca): Boolean {
+    val fin = lerSerieFinalizada(ctx, m.tipo, m.id) ?: return false
+    return deveIgnorarPorFinalizacao(m, fin.temporada, fin.episodio, fin.quando)
+  }
+
+  fun marcarSerieFinalizada(
+    ctx: Context,
+    tipo: Tipo,
+    id: Int,
+    temporada: Int,
+    episodio: Int,
+    quando: Long = System.currentTimeMillis()
+  ) {
+    if (!tipo.ehSerie || id <= 0) return
+    val payload = JSONObject()
+      .put("temporada", temporada.coerceAtLeast(1))
+      .put("episodio", episodio.coerceAtLeast(1))
+      .put("quando", quando)
+    val lista = continuar(ctx).toMutableList()
+    val mudou = lista.removeAll { it.tipo == tipo && it.id == id }
+    val ed = prefs(ctx).edit()
+      .putString(chaveSerieFinalizada(tipo, id), payload.toString())
+    if (mudou) {
+      val arr = JSONArray()
+      lista.take(30).forEach { arr.put(jsonDe(it)) }
+      ed.putString(gaveta("continuar"), arr.toString())
+    }
+    ed.apply()
+  }
+
+  private fun limparSerieFinalizada(ctx: Context, tipo: Tipo, id: Int) {
+    if (!tipo.ehSerie || id <= 0) return
+    prefs(ctx).edit().remove(chaveSerieFinalizada(tipo, id)).apply()
+  }
+
   /**
    * Guarda onde a pessoa parou, independente do tempo assistido (>= 1s).
    *
    * Terminado o filme (>= 95%), ele sai da fileira "Continuar assistindo".
    * Ja para series, o progresso de cada episodio fica guardado para exibir
-   * a barra cheia nos episodios ja vistos e retomar exatamente de onde parou.
+   * a barra cheia nos episodios ja vistos; quando todos os episodios da serie
+   * terminam ([serieFinalizada] = true), a serie tambem sai de "Continuar assistindo".
    */
-  fun marcar(ctx: Context, marca: Marca) {
+  fun marcar(ctx: Context, marca: Marca, serieFinalizada: Boolean = false) {
     registrarEpisodio(ctx, marca, vindoDaNuvem = false)
     salvarPosicaoFilme(ctx, marca)
+
+    if (marca.tipo.ehSerie && serieFinalizada) {
+      marcarSerieFinalizada(
+        ctx = ctx,
+        tipo = marca.tipo,
+        id = marca.id,
+        temporada = marca.temporada,
+        episodio = marca.episodio,
+        quando = marca.quando
+      )
+      return
+    }
+    if (marca.tipo.ehSerie) {
+      limparSerieFinalizada(ctx, marca.tipo, marca.id)
+    }
 
     val lista = continuar(ctx).toMutableList()
     lista.removeAll { it.tipo == marca.tipo && it.id == marca.id }
 
-    val fracao = marca.fracao
-    val vale = if (marca.tipo.ehSerie) {
-      marca.posicao >= 1_000L || fracao >= 0.01f || marca.terminou
-    } else {
-      marca.posicao >= 1_000L && fracao < 0.95f && !marca.terminou
+    if (deveExibirEmContinuar(marca, serieFinalizada = false)) {
+      lista.add(0, marca)
     }
-    if (vale) lista.add(0, marca)
 
     val arr = JSONArray()
     lista.take(30).forEach { arr.put(jsonDe(it)) }
@@ -200,21 +306,28 @@ object Guardados {
 
     val junto = LinkedHashMap<String, Marca>()
     continuar(ctx).forEach { m ->
-      val chave = m.tipo.chave + ":" + m.id
-      junto[chave] = m
+      if (!foiIgnoradaPorFinalizacao(ctx, m)) {
+        val chave = m.tipo.chave + ":" + m.id
+        junto[chave] = m
+      }
     }
     deLa.sortedBy { it.quando }.forEach { m ->
       if (m.tipo.ehSerie) registrarEpisodio(ctx, m, vindoDaNuvem = true)
       val chave = m.tipo.chave + ":" + m.id
-      val tinha = junto[chave]
-      if (tinha == null || m.quando >= tinha.quando) {
-        // Preserva capa/fundo locais caso o registro remoto tenha vindo sem eles.
-        val mesclada = m.copy(
-          cartaz = m.cartaz ?: tinha?.cartaz,
-          fundo = m.fundo ?: tinha?.fundo
-        )
-        junto[chave] = mesclada
-        if (!mesclada.tipo.ehSerie) salvarPosicaoFilme(ctx, mesclada)
+      if (foiIgnoradaPorFinalizacao(ctx, m)) {
+        junto.remove(chave)
+      } else {
+        if (m.tipo.ehSerie) limparSerieFinalizada(ctx, m.tipo, m.id)
+        val tinha = junto[chave]
+        if (tinha == null || m.quando >= tinha.quando) {
+          // Preserva capa/fundo locais caso o registro remoto tenha vindo sem eles.
+          val mesclada = m.copy(
+            cartaz = m.cartaz ?: tinha?.cartaz,
+            fundo = m.fundo ?: tinha?.fundo
+          )
+          junto[chave] = mesclada
+          if (!mesclada.tipo.ehSerie) salvarPosicaoFilme(ctx, mesclada)
+        }
       }
     }
 
@@ -295,6 +408,70 @@ object Guardados {
     }
 
     return 0f
+  }
+
+  /** Resumo em memoria do progresso de uma serie para evitar releitura de JSON por episodio no scroll. */
+  data class ResumoSerie(
+    val parada: ParadaSerie,
+    private val progressoPorEp: Map<String, Float>,
+    private val posicaoPorEp: Map<String, Long>,
+    private val marcaContinuar: Marca?
+  ) {
+    fun progressoDe(temporada: Int, episodio: Int): Float {
+      progressoPorEp["$temporada:$episodio"]?.let { return it }
+      val jaPassou = temporada < parada.temporada ||
+        (temporada == parada.temporada && episodio < parada.episodio)
+      if (jaPassou && (parada.temporada > 1 || parada.episodio > 1 || parada.posicao > 0L)) {
+        return 1f
+      }
+      return 0f
+    }
+
+    fun posicaoDe(temporada: Int, episodio: Int): Long {
+      posicaoPorEp["$temporada:$episodio"]?.let { return it }
+      val m = marcaContinuar
+      if (m != null && m.temporada == temporada && m.episodio == episodio && m.posicao > 0L) {
+        return m.posicao
+      }
+      return 0L
+    }
+  }
+
+  fun lerResumoSerie(ctx: Context, tipo: Tipo, id: Int): ResumoSerie {
+    val mapa = lerMapaEpisodios(ctx, tipo, id)
+    val progressoMap = HashMap<String, Float>()
+    val posicaoMap = HashMap<String, Long>()
+    val chaves = mapa.keys()
+    while (chaves.hasNext()) {
+      val k = chaves.next()
+      val reg = mapa.optJSONObject(k) ?: continue
+      val f = reg.optDouble("fracao", 0.0).toFloat()
+      when {
+        f >= 0.90f -> {
+          progressoMap[k] = 1f
+          posicaoMap[k] = 0L
+        }
+        f > 0f -> {
+          progressoMap[k] = f.coerceIn(0f, 1f)
+          posicaoMap[k] = reg.optLong("posicao", 0L)
+        }
+        else -> {
+          posicaoMap[k] = reg.optLong("posicao", 0L)
+        }
+      }
+    }
+    val marca = if (tipo.ehSerie) {
+      continuar(ctx).firstOrNull { it.tipo == tipo && it.id == id }
+    } else {
+      null
+    }
+    val parada = ondeParouSerie(ctx, tipo, id)
+    return ResumoSerie(
+      parada = parada,
+      progressoPorEp = progressoMap,
+      posicaoPorEp = posicaoMap,
+      marcaContinuar = marca
+    )
   }
 
   fun posicaoDe(ctx: Context, tipo: Tipo, id: Int, temporada: Int, episodio: Int): Long {
@@ -454,7 +631,9 @@ object Guardados {
         referer = o.optString("referer").takeIf { it.isNotEmpty() },
         nome = o.optString("nome").takeIf { it.isNotEmpty() },
         ehHls = o.optBoolean("ehHls", true),
-        idioma = o.optString("idioma").ifBlank { "pt-br" }
+        idioma = o.optString("idioma").ifBlank { "pt-br" },
+        userAgent = o.optString("userAgent").takeIf { it.isNotEmpty() },
+        cookie = o.optString("cookie").takeIf { it.isNotEmpty() }
       )
     } catch (_: Exception) {
       null
@@ -468,6 +647,8 @@ object Guardados {
       .put("nome", fonte.nome ?: "")
       .put("ehHls", fonte.ehHls)
       .put("idioma", fonte.idioma)
+      .put("userAgent", fonte.userAgent ?: "")
+      .put("cookie", fonte.cookie ?: "")
     prefs(ctx).edit().putString("fonte:" + fonte.chave, o.toString()).apply()
   }
 

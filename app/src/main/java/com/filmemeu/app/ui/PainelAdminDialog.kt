@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.filmemeu.app.R
 import com.filmemeu.app.data.Conta
 import com.filmemeu.app.data.InfoAtualizacao
+import com.filmemeu.app.data.LicencaAcesso
 import com.filmemeu.app.data.PainelAdmin
 import com.filmemeu.app.data.SistemaConfig
 import kotlinx.coroutines.delay
@@ -137,6 +140,8 @@ fun ModalPainelAdmin(
     .collectAsStateWithLifecycle(initialValue = emptyList())
   val sistemaConfig by remember(ctx) { PainelAdmin.observarSistemaConfig(ctx) }
     .collectAsStateWithLifecycle(initialValue = SistemaConfig())
+  val codigos by remember(ctx) { LicencaAcesso.observarCodigosAdmin(ctx) }
+    .collectAsStateWithLifecycle(initialValue = emptyList())
 
   var agoraMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   LaunchedEffect(Unit) {
@@ -151,6 +156,10 @@ fun ModalPainelAdmin(
   }
 
   var abaAdmin by remember { mutableIntStateOf(0) }
+  var usuarioGerenciandoUid by remember { mutableStateOf<String?>(null) }
+  val usuarioGerenciando = remember(usuarios, usuarioGerenciandoUid) {
+    usuarioGerenciandoUid?.let { uid -> usuarios.firstOrNull { it.uid == uid } }
+  }
 
   BoxWithConstraints(
     Modifier
@@ -281,6 +290,13 @@ fun ModalPainelAdmin(
           selecionada = abaAdmin == 3,
           tag = "admin_tab_update"
         ) { abaAdmin = 3 }
+
+        AbaBotaoAdmin(
+          rotulo = "Códigos e Pix (${codigos.count { !it.usado }})",
+          icone = Icons.Rounded.VpnKey,
+          selecionada = abaAdmin == 4,
+          tag = "admin_tab_codes_pix"
+        ) { abaAdmin = 4 }
       }
 
       Spacer(Modifier.height(12.dp))
@@ -297,8 +313,10 @@ fun ModalPainelAdmin(
           0 -> AbaAdminUsuarios(
             usuarios = usuarios,
             resumo = resumo,
+            sistemaConfig = sistemaConfig,
             agoraMs = agoraMs,
-            compacto = compacto
+            compacto = compacto,
+            aoGerenciarUsuario = { u -> usuarioGerenciandoUid = u.uid }
           )
           1 -> AbaAdminAnuncios(
             anuncios = anuncios,
@@ -313,8 +331,22 @@ fun ModalPainelAdmin(
             focarCampoInicial = false,
             aoFechar = aoFechar
           )
+          4 -> AbaAdminLicencasEPix(
+            sistemaConfig = sistemaConfig,
+            codigos = codigos,
+            compacto = compacto
+          )
         }
       }
+    }
+
+    if (usuarioGerenciando != null) {
+      ModalGerenciarUsuarioAdmin(
+        usuario = usuarioGerenciando,
+        sistemaConfig = sistemaConfig,
+        agoraMs = agoraMs,
+        aoFechar = { usuarioGerenciandoUid = null }
+      )
     }
   }
 }

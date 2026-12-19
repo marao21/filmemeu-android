@@ -135,6 +135,7 @@ internal fun GuiaTvBoxIptv(
   haListasOcultas: Boolean,
   ativo: Boolean,
   compacto: Boolean,
+  acessoLiberado: Boolean = true,
   canalEhFavorito: (CanalTv) -> Boolean,
   aoSelecionarFonte: (FontePlaylistTv) -> Unit,
   aoSelecionarCategoria: (String) -> Unit,
@@ -491,7 +492,8 @@ internal fun GuiaTvBoxIptv(
             numeroCanal = indiceSelecionado + 1,
             nomeLista = ativa.rotulo,
             favorito = ehFavHero,
-            previewAtivo = ativo && !mostrarSeletorLista,
+            previewAtivo = ativo && !mostrarSeletorLista && acessoLiberado,
+            previewBloqueado = !acessoLiberado,
             paddingH = paddingH,
             focoPlay = focoHeroPlay,
             focoFavorito = focoHeroFav,
@@ -730,6 +732,7 @@ private fun HeroPreviaCanalTvGuide(
   nomeLista: String,
   favorito: Boolean,
   previewAtivo: Boolean,
+  previewBloqueado: Boolean = false,
   paddingH: androidx.compose.ui.unit.Dp,
   focoPlay: FocusRequester,
   focoFavorito: FocusRequester,
@@ -766,6 +769,22 @@ private fun HeroPreviaCanalTvGuide(
         corDestaque = corCat,
         modifier = Modifier.fillMaxSize()
       )
+
+      if (previewBloqueado) {
+        Box(
+          Modifier
+            .fillMaxSize()
+            .background(Color(0xBB020617)),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = "Ative a conta para assistir",
+            color = Color(0xFFE2E8F0),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold
+          )
+        }
+      }
 
       Row(
         Modifier

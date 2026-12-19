@@ -186,7 +186,7 @@ object Tmdb {
         chave,
         mapOf("apikey" to PUBLICA, "Authorization" to "Bearer " + PUBLICA)
       )
-      val resposta = JSONObject(texto)
+      val resposta = withContext(Dispatchers.Default) { JSONObject(texto) }
       if (cache.size > 220) cache.clear()
       cache[chave] = resposta
       if (usarDisco) gravarDisco(chave, texto)
@@ -318,15 +318,61 @@ object Tmdb {
     return melhorPath?.let { IMG_LOGO + it }
   }
 
-  private fun itens(resposta: JSONObject, tipo: Tipo, infantil: Boolean): List<Item> {
+  internal fun jaFoiLancado(
+    dataLancamento: String,
+    votos: Int,
+    hojeYyyyMmDd: String,
+    exigirVotosMinimos: Int = 0
+  ): Boolean {
+    val limpa = dataLancamento.trim()
+    if (limpa.length < 10) return false
+    val data = limpa.take(10)
+    for (idx in data.indices) {
+      val c = data[idx]
+      val ehDigito = c in '0'..'9'
+      if (idx == 4 || idx == 7) {
+        if (c != '-') return false
+      } else if (!ehDigito) {
+        return false
+      }
+    }
+    if (data > hojeYyyyMmDd) return false
+    if (votos < exigirVotosMinimos) return false
+    return true
+  }
+
+  private fun hojeIso(): String =
+    SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Calendar.getInstance().time)
+
+  private fun extrairDataLancamento(cru: JSONObject): String {
+    val release = cru.optString("release_date").trim()
+    if (release.isNotEmpty() && release != "null") return release
+    val firstAir = cru.optString("first_air_date").trim()
+    if (firstAir.isNotEmpty() && firstAir != "null") return firstAir
+    return ""
+  }
+
+  private fun itens(
+    resposta: JSONObject,
+    tipo: Tipo,
+    infantil: Boolean,
+    somenteLancados: Boolean = false,
+    exigirVotosMinimos: Int = 0
+  ): List<Item> {
     val arr = resposta.optJSONArray("results") ?: return emptyList()
     val fora = INFANTIL_FORA.split(",").map { it.toInt() }
     val permitidos = (if (tipo == Tipo.FILME) INFANTIL_FILME else INFANTIL_SERIE)
       .split(",").map { it.toInt() }
+    val hoje = if (somenteLancados) hojeIso() else ""
 
     val saida = ArrayList<Item>(arr.length())
     for (i in 0 until arr.length()) {
       val cru = arr.optJSONObject(i) ?: continue
+      if (somenteLancados) {
+        val dataLanc = extrairDataLancamento(cru)
+        val votos = cru.optInt("vote_count", 0)
+        if (!jaFoiLancado(dataLanc, votos, hoje, exigirVotosMinimos)) continue
+      }
       if (infantil) {
         val generos = cru.optJSONArray("genre_ids")
         if (generos == null || generos.length() == 0) continue
@@ -342,11 +388,81 @@ object Tmdb {
 
   /* ----- as listas da casa ----- */
 
-  /** O que o mundo mais ve nesta semana. */
+  /** O que o mundo mais ve nesta semana, apenas entre titulos ja lancados. */
   suspend fun emAlta(tipo: Tipo, pagina: Int = 1, infantil: Boolean = false): List<Item> {
     if (infantil) return doRecorteInfantil(tipo, pagina, null)
     if (tipo == Tipo.ANIME) return porGenero(tipo, null, pagina)
-    return itens(pedir("/trending/" + tipo.tmdb + "/week", mapOf("page" to "$pagina")), tipo, false)
+    return itens(
+      resposta = pedir("/trending/" + tipo.tmdb + "/week", mapOf("page" to "$pagina")),
+      tipo = tipo,
+      infantil = false,
+      somenteLancados = true,
+      exigirVotosMinimos = 1
+    )
+  }
+
+  /**
+   * Top 10 real com apenas titulos ja lancados e com capa valida.
+   * Se alguma pagina do /trending tiver titulos futuros removidos, completa com a proxima
+   * pagina ou populares ja lancados para nunca ficar com vagas faltando.
+   */
+  suspend fun top10(tipo: Tipo, infantil: Boolean = false): List<Item> {
+    val selecionados = ArrayList<Item>(10)
+    val idsVistos = HashSet<Int>()
+
+    fun adicionar(candidatos: List<Item>) {
+      for (item in candidatos) {
+        if (item.cartaz == null) continue
+        if (idsVistos.add(item.id)) {
+          selecionados.add(item)
+          if (selecionados.size >= 10) break
+        }
+      }
+    }
+
+    for (pag in 1..3) {
+      if (selecionados.size >= 10) break
+      val lote = runCatching { emAlta(tipo, pag, infantil) }.getOrDefault(emptyList())
+      if (lote.isEmpty()) break
+      adicionar(lote)
+    }
+
+    if (selecionados.size < 10) {
+      val fallback = runCatching { popularesLancados(tipo, 1, infantil) }.getOrDefault(emptyList())
+      adicionar(fallback)
+    }
+
+    return selecionados.take(10)
+  }
+
+  private suspend fun popularesLancados(
+    tipo: Tipo,
+    pagina: Int = 1,
+    infantil: Boolean = false
+  ): List<Item> {
+    if (infantil) return doRecorteInfantil(tipo, pagina, null)
+    val dataFim = hojeIso()
+    val params = HashMap<String, String>()
+    params["sort_by"] = "popularity.desc"
+    params["page"] = "$pagina"
+    params["vote_count.gte"] = "15"
+    if (tipo == Tipo.FILME) {
+      params["primary_release_date.lte"] = dataFim
+    } else {
+      params["first_air_date.lte"] = dataFim
+      params["without_genres"] = "10763,10767,10764"
+    }
+    if (tipo == Tipo.ANIME) {
+      params["with_genres"] = ANIME_GENERO
+      params["with_original_language"] = "ja"
+    }
+    return itens(
+      resposta = pedir("/discover/" + tipo.tmdb, params),
+      tipo = tipo,
+      infantil = false,
+      somenteLancados = true,
+      exigirVotosMinimos = 1
+    )
   }
 
   /**
@@ -382,7 +498,12 @@ object Tmdb {
       if (tipo == Tipo.FILME) params["without_genres"] = INFANTIL_FORA
     }
 
-    return itens(pedir("/discover/" + tipo.tmdb, params, usarDisco = pagina > 1), tipo, false)
+    return itens(
+      resposta = pedir("/discover/" + tipo.tmdb, params, usarDisco = pagina > 1),
+      tipo = tipo,
+      infantil = false,
+      somenteLancados = true
+    )
   }
 
   /** Consagrados: nota alta e muita gente tendo votado. */
@@ -392,6 +513,11 @@ object Tmdb {
     params["sort_by"] = "popularity.desc"
     params["page"] = "$pagina"
     params["vote_average.gte"] = "8.3"
+    if (tipo == Tipo.FILME) {
+      params["primary_release_date.lte"] = hojeIso()
+    } else {
+      params["first_air_date.lte"] = hojeIso()
+    }
     if (tipo == Tipo.ANIME) {
       params["with_genres"] = ANIME_GENERO
       params["with_original_language"] = "ja"
@@ -399,7 +525,7 @@ object Tmdb {
     } else {
       params["vote_count.gte"] = "400"
     }
-    return itens(pedir("/discover/" + tipo.tmdb, params), tipo, false)
+    return itens(pedir("/discover/" + tipo.tmdb, params), tipo, false, somenteLancados = true)
   }
 
   /**
@@ -422,13 +548,15 @@ object Tmdb {
       params["with_genres"] = "$generoId"
     }
 
+    val formato = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val hoje = Calendar.getInstance()
+    val dataFim = formato.format(hoje.time)
+    params["first_air_date.lte"] = dataFim
+
     when {
       recentes -> {
-        val formato = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val hoje = Calendar.getInstance()
         val umAnoAtras = (hoje.clone() as Calendar).apply { add(Calendar.YEAR, -1) }
         params["first_air_date.gte"] = formato.format(umAnoAtras.time)
-        params["first_air_date.lte"] = formato.format(hoje.time)
         params["sort_by"] = "first_air_date.desc"
         params["vote_count.gte"] = "5"
       }
@@ -443,7 +571,7 @@ object Tmdb {
       }
     }
 
-    return itens(pedir("/discover/tv", params), Tipo.SERIE, false)
+    return itens(pedir("/discover/tv", params), Tipo.SERIE, false, somenteLancados = true)
   }
 
   /**
@@ -454,13 +582,15 @@ object Tmdb {
     params["with_keywords"] = PALAVRAS_RELIGIOSOS
     params["without_genres"] = if (infantil) INFANTIL_FORA else "27"
     params["sort_by"] = "popularity.desc"
+    params["primary_release_date.lte"] = hojeIso()
+    params["vote_count.gte"] = "5"
     params["page"] = "$pagina"
-    return itens(pedir("/discover/movie", params), Tipo.FILME, false)
+    return itens(pedir("/discover/movie", params), Tipo.FILME, false, somenteLancados = true)
   }
 
   /**
    * Todos os lancamentos mais novos dentro de um ano (ultimos 12 meses ate hoje),
-   * ordenados do mais recente para o mais antigo, com paginacao completa.
+   * ordenados do mais recente para o mais antiga, com paginacao completa.
    */
   suspend fun lancamentosDoAno(
     tipo: Tipo,
@@ -498,7 +628,7 @@ object Tmdb {
       params["with_original_language"] = "ja"
     }
 
-    return itens(pedir("/discover/" + tipo.tmdb, params), tipo, false)
+    return itens(pedir("/discover/" + tipo.tmdb, params), tipo, false, somenteLancados = true)
   }
 
   suspend fun porGenero(
@@ -515,6 +645,12 @@ object Tmdb {
     val params = HashMap<String, String>()
     params["sort_by"] = "popularity.desc"
     params["page"] = "$pagina"
+    if (tipo == Tipo.FILME) {
+      params["primary_release_date.lte"] = hojeIso()
+    } else {
+      params["first_air_date.lte"] = hojeIso()
+    }
+    params["vote_count.gte"] = "5"
 
     if (tipo == Tipo.ANIME) {
       params["with_genres"] = if (generoId != null) ANIME_GENERO + "," + generoId else ANIME_GENERO
@@ -523,18 +659,36 @@ object Tmdb {
       if (generoId == null) return emAlta(tipo, pagina)
       params["with_genres"] = "$generoId"
     }
-    return itens(pedir("/discover/" + tipo.tmdb, params), tipo, false)
+    return itens(
+      resposta = pedir("/discover/" + tipo.tmdb, params),
+      tipo = tipo,
+      infantil = false,
+      somenteLancados = true,
+      exigirVotosMinimos = 1
+    )
   }
 
   private suspend fun doRecorteInfantil(tipo: Tipo, pagina: Int, generoId: Int?): List<Item> {
     val base = if (tipo == Tipo.FILME) INFANTIL_FILME else INFANTIL_SERIE
-    val params = mapOf(
-      "with_genres" to (if (generoId != null) base + "," + generoId else base),
-      "without_genres" to INFANTIL_FORA,
-      "sort_by" to "popularity.desc",
-      "page" to "$pagina"
+    val dataFim = hojeIso()
+    val params = HashMap<String, String>()
+    params["with_genres"] = if (generoId != null) "$base,$generoId" else base
+    params["without_genres"] = INFANTIL_FORA
+    params["sort_by"] = "popularity.desc"
+    params["vote_count.gte"] = "5"
+    params["page"] = "$pagina"
+    if (tipo == Tipo.FILME) {
+      params["primary_release_date.lte"] = dataFim
+    } else {
+      params["first_air_date.lte"] = dataFim
+    }
+    return itens(
+      resposta = pedir("/discover/" + tipo.tmdb, params),
+      tipo = tipo,
+      infantil = false,
+      somenteLancados = true,
+      exigirVotosMinimos = 1
     )
-    return itens(pedir("/discover/" + tipo.tmdb, params), tipo, false)
   }
 
   suspend fun buscar(

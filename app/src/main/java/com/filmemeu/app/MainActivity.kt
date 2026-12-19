@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,8 +60,11 @@ import com.filmemeu.app.data.Conta
 import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.InfoAtualizacao
 import com.filmemeu.app.data.Item
+import com.filmemeu.app.data.LicencaAcesso
 import com.filmemeu.app.data.PainelAdmin
+import com.filmemeu.app.data.ResultadoVinculoAparelho
 import com.filmemeu.app.data.SistemaConfig
+import com.filmemeu.app.data.StatusAcessoUsuario
 import com.filmemeu.app.player.AberturaMovFlix
 import com.filmemeu.app.player.PlayerActivity
 import com.filmemeu.app.ui.ABAS_PRINCIPAIS
@@ -70,7 +74,10 @@ import com.filmemeu.app.ui.Cor
 import com.filmemeu.app.ui.FaixaAvisoAdminManutencao
 import com.filmemeu.app.ui.ModalAnuncioPopup
 import com.filmemeu.app.ui.ModalAtualizacaoDisponivel
+import com.filmemeu.app.ui.ModalLiberarPerfilOuPix
 import com.filmemeu.app.ui.ModalPainelAdmin
+import com.filmemeu.app.ui.TelaAparelhoBloqueado
+import com.filmemeu.app.ui.TelaAtivacaoConta
 import com.filmemeu.app.ui.TelaCatalogo
 import com.filmemeu.app.ui.TelaDetalhe
 import com.filmemeu.app.ui.TelaLogin
@@ -97,6 +104,11 @@ class MainActivity : ComponentActivity() {
   private var ultimoBackMouseMs = 0L
   private var aoReceberDpadNaJanela: (() -> Boolean)? = null
   private var aoGarantirModoTecladoTv: (() -> Unit)? = null
+  private var aoIrParaInicio: (() -> Unit)? = null
+
+  companion object {
+    const val EXTRA_IR_PARA_INICIO = "ir_para_inicio"
+  }
 
   override fun onCreate(estado: Bundle?) {
     runCatching {
@@ -113,6 +125,9 @@ class MainActivity : ComponentActivity() {
         },
         aoRegistrarGarantirTeclado = { garantir ->
           aoGarantirModoTecladoTv = garantir
+        },
+        aoRegistrarIrParaInicio = { acao ->
+          aoIrParaInicio = acao
         }
       )
     }
@@ -121,6 +136,10 @@ class MainActivity : ComponentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    if (intent.getBooleanExtra(EXTRA_IR_PARA_INICIO, false)) {
+      intent.removeExtra(EXTRA_IR_PARA_INICIO)
+      aoIrParaInicio?.invoke()
+    }
     window.decorView.post {
       runCatching {
         window.decorView.requestFocus()
@@ -223,7 +242,8 @@ private fun ehTeclaNavegacaoDpad(keyCode: Int): Boolean = when (keyCode) {
 @Composable
 private fun Casa(
   aoRegistrarInterceptorDpad: ((() -> Boolean)?) -> Unit = {},
-  aoRegistrarGarantirTeclado: ((() -> Unit)?) -> Unit = {}
+  aoRegistrarGarantirTeclado: ((() -> Unit)?) -> Unit = {},
+  aoRegistrarIrParaInicio: ((() -> Unit)?) -> Unit = {}
 ) {
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -236,22 +256,9 @@ private fun Casa(
   val uidAtualObservado = usuarioAtual?.uid
   val (versaoLocalCodigo, versaoLocalNome) = remember(ctx) { Atualizacao.versaoInstalada(ctx) }
   val instaladoEmMs = remember(ctx) { Atualizacao.instaladoEmMs(ctx) }
-  val atualizacaoFirestoreStream by remember(ctx) {
+  val atualizacaoFirestore by remember(ctx) {
     Atualizacao.observar(ctx)
   }.collectAsStateWithLifecycle(initialValue = null)
-  var atualizacaoFirestoreServidor by remember { mutableStateOf<InfoAtualizacao?>(null) }
-  val atualizacaoFirestore = remember(atualizacaoFirestoreStream, atualizacaoFirestoreServidor) {
-    val s = atualizacaoFirestoreStream
-    val p = atualizacaoFirestoreServidor
-    when {
-      s == null -> p
-      p == null -> s
-      s.atualizadoEmMs > p.atualizadoEmMs -> s
-      p.atualizadoEmMs > s.atualizadoEmMs -> p
-      p.versaoCodigo != s.versaoCodigo -> p
-      else -> s
-    }
-  }
   var atualizacaoGitHub by remember { mutableStateOf<InfoAtualizacao?>(null) }
   var versaoRealGitHub by remember { mutableStateOf<InfoAtualizacao?>(null) }
   val atualizacaoRemota = remember(atualizacaoFirestore, atualizacaoGitHub, versaoRealGitHub) {
@@ -263,7 +270,10 @@ private fun Casa(
   var aba by remember { mutableStateOf(0) }
   var buscaAberta by remember { mutableStateOf(false) }
   var sessaoCatalogo by remember { mutableStateOf(0) }
+  var resetInicioTick by remember { mutableIntStateOf(0) }
   var painelAdminAtualizacaoAberto by remember(uidAtualObservado) { mutableStateOf(false) }
+  var modalRenovacaoAberto by remember(uidAtualObservado) { mutableStateOf(false) }
+  var modalAtivacaoAberto by remember(uidAtualObservado) { mutableStateOf(false) }
   var versaoAdiadaCodigo by remember { mutableStateOf<Long?>(null) }
 
   val anunciosSistema by remember(ctx, uidAtualObservado) {
@@ -272,7 +282,20 @@ private fun Casa(
   val sistemaConfig by remember(ctx, uidAtualObservado) {
     PainelAdmin.observarSistemaConfig(ctx)
   }.collectAsStateWithLifecycle(initialValue = SistemaConfig())
+  val statusAcesso by remember(ctx, uidAtualObservado) {
+    LicencaAcesso.observarStatusAcesso(ctx)
+  }.collectAsStateWithLifecycle(initialValue = StatusAcessoUsuario(ehAdmin = Conta.ehAdmin, carregado = false))
   val popupsDispensados = remember(uidAtualObservado) { mutableStateListOf<String>() }
+
+  var vinculoAparelho by remember(uidAtualObservado) { mutableStateOf<ResultadoVinculoAparelho?>(null) }
+  var vinculoTick by remember { mutableIntStateOf(0) }
+  LaunchedEffect(uidAtualObservado, vinculoTick) {
+    vinculoAparelho = if (uidAtualObservado == null || Conta.ehAdmin) {
+      ResultadoVinculoAparelho.Liberado
+    } else {
+      LicencaAcesso.verificarOuVincularAparelho(ctx)
+    }
+  }
 
   // Controla a vinheta MovFlix -> M antes de entrar no Login, Perfis e Catalogo.
   var vinhetaAtiva by remember { mutableStateOf(true) }
@@ -296,12 +319,56 @@ private fun Casa(
     onde != Onde.ABRINDO &&
     onde != Onde.LOGIN
 
+  val bloqueadoOutroAparelho = if (
+    uidAtualObservado != null &&
+    !Conta.ehAdmin &&
+    onde != Onde.ABRINDO &&
+    onde != Onde.LOGIN
+  ) {
+    vinculoAparelho as? ResultadoVinculoAparelho.BloqueadoOutroEmail
+  } else {
+    null
+  }
+
+  var relogioLicencaMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(uidAtualObservado, Conta.ehAdmin, statusAcesso.assinaturaAteMs, statusAcesso.vencimentoManual) {
+    relogioLicencaMs = System.currentTimeMillis()
+    if (uidAtualObservado == null || Conta.ehAdmin) return@LaunchedEffect
+    while (true) {
+      delay(15_000L)
+      relogioLicencaMs = System.currentTimeMillis()
+    }
+  }
+
+  val motivoBloqueioLicenca = if (
+    uidAtualObservado != null &&
+    !Conta.ehAdmin &&
+    onde != Onde.ABRINDO &&
+    onde != Onde.LOGIN &&
+    bloqueadoOutroAparelho == null &&
+    statusAcesso.carregado
+  ) {
+    LicencaAcesso.contaPrecisaAtivacaoOuRenovacao(statusAcesso, sistemaConfig, relogioLicencaMs)
+  } else {
+    null
+  }
+  val acessoLiberado = Conta.ehAdmin || (statusAcesso.carregado && motivoBloqueioLicenca == null)
+
+  LaunchedEffect(motivoBloqueioLicenca, statusAcesso.carregado) {
+    if (statusAcesso.carregado && motivoBloqueioLicenca == null) {
+      modalAtivacaoAberto = false
+    }
+  }
+
   val anuncioPopupAtivo = remember(anunciosSistema, ehTv, popupsDispensados.size) {
     PainelAdmin.filtrarAnunciosAtivos(anunciosSistema, ehTv, AnuncioSistema.TIPO_POPUP)
       .firstOrNull { !popupsDispensados.contains(it.id) }
   }
   val mostrarPopupAnuncio = !vinhetaAtiva &&
     !emManutencaoBloqueado &&
+    bloqueadoOutroAparelho == null &&
+    motivoBloqueioLicenca == null &&
+    !(modalAtivacaoAberto && motivoBloqueioLicenca != null) &&
     !(painelAdminAtualizacaoAberto && podeAbrirPainelAdmin) &&
     !mostrarModalAtualizacao &&
     (onde == Onde.PERFIS || onde == Onde.CATALOGO) &&
@@ -309,14 +376,17 @@ private fun Casa(
 
   val overlayModalAtivo = vinhetaAtiva ||
     emManutencaoBloqueado ||
+    bloqueadoOutroAparelho != null ||
+    (modalAtivacaoAberto && motivoBloqueioLicenca != null) ||
     (painelAdminAtualizacaoAberto && podeAbrirPainelAdmin) ||
+    modalRenovacaoAberto ||
     mostrarModalAtualizacao ||
     mostrarPopupAnuncio
 
   val vinhetaPronta = when (onde) {
     Onde.ABRINDO -> false
     Onde.LOGIN -> sessaoVerificada && !loginCarregando
-    Onde.PERFIS -> !perfisCarregando
+    Onde.PERFIS -> !perfisCarregando || bloqueadoOutroAparelho != null
     Onde.CATALOGO -> !catalogoCarregando
     Onde.DETALHE -> true
   }
@@ -364,13 +434,17 @@ private fun Casa(
       onde = Onde.PERFIS
       kotlinx.coroutines.coroutineScope {
         launch { withTimeoutOrNull(4000L) { runCatching { Conta.sincronizarUsuarioNoFirestore(ctx) } } }
-        launch { runCatching { com.filmemeu.app.data.Tmdb.preaquecer(infantil = false) } }
+        launch {
+          delay(350)
+          runCatching { com.filmemeu.app.data.Tmdb.preaquecer(infantil = false) }
+        }
       }
     } else {
       loginCarregando = false
       perfisCarregando = false
       catalogoCarregando = false
       onde = Onde.LOGIN
+      delay(350)
       runCatching { com.filmemeu.app.data.Tmdb.preaquecer(infantil = false) }
     }
   }
@@ -382,9 +456,54 @@ private fun Casa(
       } else {
         Conta.perfil = null
       }
+      modalAtivacaoAberto = false
       pilhaDetalhe.clear()
       vinhetaAtiva = false
       onde = Onde.LOGIN
+    }
+  }
+
+  fun abrirPlayerOuPedirAtivacao(abrir: () -> Unit) {
+    if (Conta.ehAdmin) {
+      abrir()
+      return
+    }
+    val agora = System.currentTimeMillis()
+    relogioLicencaMs = agora
+    if (statusAcesso.carregado) {
+      val motivoAgora = LicencaAcesso.contaPrecisaAtivacaoOuRenovacao(statusAcesso, sistemaConfig, agora)
+      if (motivoAgora != null) {
+        modalAtivacaoAberto = true
+      } else {
+        abrir()
+      }
+      return
+    }
+    escopo.launch {
+      val statusLive = LicencaAcesso.lerStatusAcesso(ctx)
+      val motivoLive = LicencaAcesso.contaPrecisaAtivacaoOuRenovacao(
+        statusLive,
+        sistemaConfig,
+        System.currentTimeMillis()
+      )
+      if (motivoLive != null) {
+        modalAtivacaoAberto = true
+      } else {
+        abrir()
+      }
+    }
+  }
+
+  LaunchedEffect(Unit) {
+    aoRegistrarIrParaInicio {
+      pilhaDetalhe.clear()
+      buscaAberta = false
+      aba = 0
+      painelAdminAtualizacaoAberto = false
+      if (Conta.entrou && Conta.perfil != null) {
+        onde = Onde.CATALOGO
+      }
+      resetInicioTick++
     }
   }
 
@@ -426,13 +545,7 @@ private fun Casa(
             versaoRealGitHub = consultaGitHub.versaoRealRepo
           }
         }
-        val remotaFs = runCatching {
-          Atualizacao.buscar(ctx, forcarServidor = true)
-        }.getOrNull()
-        if (remotaFs != null) {
-          atualizacaoFirestoreServidor = remotaFs
-        }
-        delay(30_000L)
+        delay(300_000L)
       }
     }
   }
@@ -449,12 +562,6 @@ private fun Casa(
       if (consultaGitHub.versaoRealRepo != null) {
         versaoRealGitHub = consultaGitHub.versaoRealRepo
       }
-    }
-    val remotaFs = runCatching {
-      Atualizacao.buscar(ctx, forcarServidor = true)
-    }.getOrNull()
-    if (remotaFs != null) {
-      atualizacaoFirestoreServidor = remotaFs
     }
   }
   LaunchedEffect(versaoRealGitHub, atualizacaoFirestore, uidAtualObservado) {
@@ -497,14 +604,14 @@ private fun Casa(
   }
   val telaAtualLatest by rememberUpdatedState(telaAtualLabel)
 
-  LaunchedEffect(lifecycleOwner, uidAtualObservado, telaAtualLabel) {
+  LaunchedEffect(lifecycleOwner, uidAtualObservado) {
     val uid = uidAtualObservado ?: return@LaunchedEffect
     lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
       while (true) {
+        delay(240_000L)
         if (Conta.usuarioId == uid) {
-          runCatching { Conta.atualizarPresenca(ctx, online = true, telaAtual = telaAtualLabel) }
+          runCatching { Conta.atualizarPresenca(ctx, online = true, telaAtual = telaAtualLatest, forcar = true) }
         }
-        delay(45_000L)
       }
     }
   }
@@ -635,6 +742,8 @@ private fun Casa(
 
             Onde.PERFIS -> TelaPerfis(
               visivel = !overlayModalAtivo,
+              statusAcesso = statusAcesso,
+              sistemaConfig = sistemaConfig,
               aoRegistrarRecuperarFoco = { recuperarFocoPerfis = it },
               aoMudarCarregamento = { perfisCarregando = it },
               aoEscolher = { perfil ->
@@ -648,6 +757,7 @@ private fun Casa(
                 onde = Onde.CATALOGO
               },
               aoSair = { sairDaConta() },
+              aoAbrirAtivacao = { modalAtivacaoAberto = true },
               aoAbrirAtualizacao = { painelAdminAtualizacaoAberto = true }
             )
 
@@ -678,6 +788,7 @@ private fun Casa(
                   buscaAberta = buscaAberta,
                   visivel = catalogoVisivel && !overlayModalAtivo,
                   sessaoCatalogo = sessaoCatalogo,
+                  resetInicioTick = resetInicioTick,
                   aoRegistrarRecuperarFoco = { recuperarFocoCatalogo = it },
                   aoMudarCarregamento = { catalogoCarregando = it },
                   aoTrocarAba = { novaAba ->
@@ -693,24 +804,26 @@ private fun Casa(
                     onde = Onde.DETALHE
                   },
                   aoAssistirDireto = { item ->
-                    val parada = if (item.tipo.ehSerie) {
-                      Guardados.ondeParouSerie(ctx, item.tipo, item.id)
-                    } else {
-                      Guardados.ParadaSerie(1, 1, Guardados.posicaoDe(ctx, item.tipo, item.id, 1, 1), 0f)
+                    abrirPlayerOuPedirAtivacao {
+                      val parada = if (item.tipo.ehSerie) {
+                        Guardados.ondeParouSerie(ctx, item.tipo, item.id)
+                      } else {
+                        Guardados.ParadaSerie(1, 1, Guardados.posicaoDe(ctx, item.tipo, item.id, 1, 1), 0f)
+                      }
+                      PlayerActivity.abrir(
+                        ctx = ctx,
+                        url = null,
+                        referer = null,
+                        titulo = item.titulo,
+                        cartaz = item.cartaz,
+                        tipo = item.tipo,
+                        id = item.id,
+                        temporada = parada.temporada,
+                        episodio = parada.episodio,
+                        posicao = parada.posicao,
+                        fundo = item.fundo
+                      )
                     }
-                    PlayerActivity.abrir(
-                      ctx = ctx,
-                      url = null,
-                      referer = null,
-                      titulo = item.titulo,
-                      cartaz = item.cartaz,
-                      tipo = item.tipo,
-                      id = item.id,
-                      temporada = parada.temporada,
-                      episodio = parada.episodio,
-                      posicao = parada.posicao,
-                      fundo = item.fundo
-                    )
                   },
                   aoTrocarPerfil = {
                     Conta.perfil = null
@@ -722,7 +835,12 @@ private fun Casa(
                   aoSair = { sairDaConta() },
                   aoAbrirAtualizacao = { painelAdminAtualizacaoAberto = true },
                   anuncios = anunciosSistema,
-                  sistemaConfig = sistemaConfig
+                  sistemaConfig = sistemaConfig,
+                  statusAcesso = statusAcesso,
+                  aoAbrirRenovacao = { modalRenovacaoAberto = true },
+                  acessoLiberado = acessoLiberado,
+                  motivoBloqueioLicenca = motivoBloqueioLicenca,
+                  aoAbrirAtivacao = { modalAtivacaoAberto = true }
                 )
               }
 
@@ -762,25 +880,28 @@ private fun Casa(
                         aoSair = { sairDaConta() },
                         aoVoltar = { voltarDoDetalhe() },
                         aoAssistir = { temporada, episodio, posicao, iniciarDoInicio ->
-                          PlayerActivity.abrir(
-                            ctx = ctx,
-                            url = null,
-                            referer = null,
-                            titulo = item.titulo,
-                            cartaz = item.cartaz,
-                            tipo = item.tipo,
-                            id = item.id,
-                            temporada = temporada,
-                            episodio = episodio,
-                            posicao = posicao,
-                            fundo = item.fundo,
-                            iniciarDoInicio = iniciarDoInicio
-                          )
+                          abrirPlayerOuPedirAtivacao {
+                            PlayerActivity.abrir(
+                              ctx = ctx,
+                              url = null,
+                              referer = null,
+                              titulo = item.titulo,
+                              cartaz = item.cartaz,
+                              tipo = item.tipo,
+                              id = item.id,
+                              temporada = temporada,
+                              episodio = episodio,
+                              posicao = posicao,
+                              fundo = item.fundo,
+                              iniciarDoInicio = iniciarDoInicio
+                            )
+                          }
                         },
                         aoAbrirOutro = { outro ->
                           pilhaDetalhe.add(outro)
                         },
-                        aoAbrirAtualizacao = { painelAdminAtualizacaoAberto = true }
+                        aoAbrirAtualizacao = { painelAdminAtualizacaoAberto = true },
+                        acessoLiberado = acessoLiberado
                       )
                     }
                   }
@@ -803,6 +924,45 @@ private fun Casa(
       TelaManutencaoSistema(
         mensagem = sistemaConfig.manutencaoMensagem,
         aoSair = { sairDaConta() }
+      )
+    } else if (bloqueadoOutroAparelho != null) {
+      TelaAparelhoBloqueado(
+        emailMascarado = bloqueadoOutroAparelho.emailMascarado,
+        modelo = bloqueadoOutroAparelho.modelo,
+        aoTentarNovamente = { vinculoTick++ },
+        aoSair = { sairDaConta() }
+      )
+    } else if (modalAtivacaoAberto && motivoBloqueioLicenca != null) {
+      TelaAtivacaoConta(
+        motivo = motivoBloqueioLicenca,
+        statusAcesso = statusAcesso,
+        sistemaConfig = sistemaConfig,
+        aoDesbloqueado = {
+          modalAtivacaoAberto = false
+          perfisCarregando = false
+          if (ehTv) recuperarFocoDaTelaAtual()
+        },
+        aoContinuarNavegando = {
+          modalAtivacaoAberto = false
+          if (ehTv) recuperarFocoDaTelaAtual()
+        },
+        aoSair = { sairDaConta() }
+      )
+    }
+
+    if (modalRenovacaoAberto && !Conta.ehAdmin && statusAcesso.ativado && sistemaConfig.cobrancaAtiva) {
+      ModalLiberarPerfilOuPix(
+        statusAcesso = statusAcesso,
+        sistemaConfig = sistemaConfig,
+        modoRenovacao = true,
+        aoLiberou = {
+          modalRenovacaoAberto = false
+          if (ehTv) recuperarFocoDaTelaAtual()
+        },
+        aoFechar = {
+          modalRenovacaoAberto = false
+          if (ehTv) recuperarFocoDaTelaAtual()
+        }
       )
     }
 

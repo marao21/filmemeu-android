@@ -3,8 +3,31 @@ package com.filmemeu.app.data
 import android.content.Context
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
+
+internal const val INTERVALO_SYNC_PERFIL_MS = 120_000L
+
+internal fun deveSincronizarPerfil(
+  ultimaSyncMs: Long?,
+  agoraMs: Long,
+  forcar: Boolean = false,
+  intervaloMs: Long = INTERVALO_SYNC_PERFIL_MS
+): Boolean {
+  if (forcar || ultimaSyncMs == null) return true
+  if (agoraMs < ultimaSyncMs) return true
+  return (agoraMs - ultimaSyncMs) >= intervaloMs
+}
 
 /**
  * Onde a pessoa parou, na CONTA e por PERFIL (TV, Android e Web) via Cloud Firestore.
@@ -20,6 +43,15 @@ object Progresso {
 
   /** Quantos titulos puxamos do perfil na nuvem. */
   private const val QUANTOS = 40
+
+  private val escopoNuvem = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val syncMutex = Mutex()
+  private val docsConhecidos = ConcurrentHashMap.newKeySet<String>()
+  private val ultimaSyncPorPerfil = ConcurrentHashMap<String, Long>()
+
+  private fun chaveDoc(uid: String, registroId: String): String = "$uid/$registroId"
+
+  private fun chavePerfil(uid: String, perfilId: String): String = "$uid/$perfilId"
 
   private fun normalizarImagem(valor: String?, prefixo: String): String? {
     val limpo = valor?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
@@ -81,6 +113,10 @@ object Progresso {
       handleFirestoreError(e, OperationType.LIST, path)
     }
 
+    snap.documents.forEach { doc ->
+      docsConhecidos.add(chaveDoc(uid, doc.id))
+    }
+
     return snap.documents
       .mapNotNull { marcaDe(it) }
       .sortedByDescending { it.quando }
@@ -88,20 +124,85 @@ object Progresso {
   }
 
   /**
-   * Sincroniza o perfil atual com o Firestore e devolve a lista mesclada de "Continuar assistindo".
+   * Remove de "Continuar assistindo" series e animes cujo ultimo episodio da
+   * ultima temporada ja foi concluido (inclusive registros antigos ja salvos).
    */
-  suspend fun sincronizar(ctx: Context): List<Marca> {
-    val deLa = try {
-      listar(ctx)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (_: Exception) {
-      emptyList()
+  private suspend fun limparSeriesFinalizadas(ctx: Context) {
+    val candidatas = Guardados.continuar(ctx).filter { m ->
+      m.tipo.ehSerie && (m.terminou || m.fracao >= 0.90f)
     }
-    if (deLa.isNotEmpty()) {
-      Guardados.absorver(ctx, deLa)
+    if (candidatas.isEmpty()) return
+
+    coroutineScope {
+      candidatas.map { m ->
+        async(Dispatchers.IO) {
+          val temporadas = try {
+            Tmdb.temporadas(m.id)
+          } catch (_: Exception) {
+            emptyList()
+          }
+          if (Guardados.ehUltimoEpisodioSerie(m.temporada, m.episodio, temporadas)) {
+            Guardados.marcarSerieFinalizada(
+              ctx = ctx,
+              tipo = m.tipo,
+              id = m.id,
+              temporada = m.temporada,
+              episodio = m.episodio,
+              quando = m.quando
+            )
+          }
+        }
+      }.forEach { it.await() }
     }
-    return Guardados.continuar(ctx)
+  }
+
+  /**
+   * Sincroniza o perfil atual com o Firestore (com cache de 2 minutos para evitar
+   * leituras repetidas ao trocar de tela) e devolve a lista mesclada de "Continuar assistindo".
+   */
+  suspend fun sincronizar(ctx: Context, forcar: Boolean = false): List<Marca> {
+    val uid = Conta.usuarioId
+    val perfilId = Conta.perfil?.id
+    if (uid == null || perfilId.isNullOrBlank() || !Conta.entrou) {
+      return Guardados.continuar(ctx)
+    }
+
+    val chave = chavePerfil(uid, perfilId)
+    val agora = System.currentTimeMillis()
+    if (!deveSincronizarPerfil(ultimaSyncPorPerfil[chave], agora, forcar)) {
+      return Guardados.continuar(ctx)
+    }
+
+    return syncMutex.withLock {
+      val agoraLock = System.currentTimeMillis()
+      if (!deveSincronizarPerfil(ultimaSyncPorPerfil[chave], agoraLock, forcar)) {
+        return@withLock Guardados.continuar(ctx)
+      }
+
+      var leuComSucesso = false
+      val deLa = try {
+        val lista = listar(ctx)
+        leuComSucesso = true
+        lista
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        emptyList()
+      }
+      if (leuComSucesso) {
+        ultimaSyncPorPerfil[chave] = System.currentTimeMillis()
+      }
+      if (deLa.isNotEmpty()) {
+        Guardados.absorver(ctx, deLa)
+      }
+      try {
+        limparSeriesFinalizadas(ctx)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+      }
+      Guardados.continuar(ctx)
+    }
   }
 
   /**
@@ -115,6 +216,7 @@ object Progresso {
     if (perfilId.isBlank() || !Conta.entrou || id <= 0) return null
 
     val registroId = docId(perfilId, tipo, id)
+    val chave = chaveDoc(uid, registroId)
     val path = "users/$uid/progresso/$registroId"
     val resultado = try {
       val doc = firestoreDb(appCtx)
@@ -124,7 +226,13 @@ object Progresso {
         .document(registroId)
         .get()
         .await()
-      if (doc.exists()) marcaDe(doc) else null
+      if (doc.exists()) {
+        docsConhecidos.add(chave)
+        marcaDe(doc)
+      } else {
+        docsConhecidos.remove(chave)
+        null
+      }
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -140,6 +248,7 @@ object Progresso {
 
   /**
    * Salva na nuvem onde o perfil atual parou.
+   * Evita `get()` extra quando o documento ja e conhecido nesta sessao.
    */
   suspend fun guardar(ctx: Context?, marca: Marca, terminou: Boolean) {
     val appCtx = ctx ?: return
@@ -148,18 +257,13 @@ object Progresso {
     if (perfilId.isBlank() || !Conta.entrou || marca.id <= 0) return
 
     val registroId = docId(perfilId, marca.tipo, marca.id)
+    val chave = chaveDoc(uid, registroId)
     val path = "users/$uid/progresso/$registroId"
     val docRef = firestoreDb(appCtx)
       .collection("users")
       .document(uid)
       .collection("progresso")
       .document(registroId)
-
-    val existente = try {
-      docRef.get().await()
-    } catch (e: Exception) {
-      handleFirestoreError(e, OperationType.GET, path)
-    }
 
     val tituloLimpo = marca.titulo.trim().ifEmpty { "Sem nome" }.take(200)
     val posterLimpo = marca.cartaz?.trim()?.takeIf { it.isNotEmpty() && it != "null" }?.take(500)
@@ -170,46 +274,84 @@ object Progresso {
     val duracaoVal = if (marca.duracao > 0L) Math.round(marca.duracao / 1000.0).coerceAtLeast(0L) else 0L
     val vistoEmMs = System.currentTimeMillis().coerceAtLeast(0L)
 
-    if (!existente.exists()) {
-      val createPayload = buildMap<String, Any> {
-        put("userId", uid)
-        put("perfilId", perfilId)
-        put("tmdbId", marca.id)
-        put("kind", marca.tipo.chave)
-        put("titulo", tituloLimpo)
-        if (posterLimpo != null) put("poster", posterLimpo)
-        if (backdropLimpo != null) put("backdrop", backdropLimpo)
-        put("temporada", temporadaVal)
-        put("episodio", episodioVal)
-        put("segundo", segundoVal)
-        put("duracao", duracaoVal)
-        put("terminou", terminou)
-        put("vistoEmMs", vistoEmMs)
-        put("createdAt", FieldValue.serverTimestamp())
-        put("updatedAt", FieldValue.serverTimestamp())
-      }
+    fun criarPayload() = buildMap<String, Any> {
+      put("userId", uid)
+      put("perfilId", perfilId)
+      put("tmdbId", marca.id)
+      put("kind", marca.tipo.chave)
+      put("titulo", tituloLimpo)
+      if (posterLimpo != null) put("poster", posterLimpo)
+      if (backdropLimpo != null) put("backdrop", backdropLimpo)
+      put("temporada", temporadaVal)
+      put("episodio", episodioVal)
+      put("segundo", segundoVal)
+      put("duracao", duracaoVal)
+      put("terminou", terminou)
+      put("vistoEmMs", vistoEmMs)
+      put("createdAt", FieldValue.serverTimestamp())
+      put("updatedAt", FieldValue.serverTimestamp())
+    }
+
+    fun atualizarPayload() = buildMap<String, Any> {
+      put("titulo", tituloLimpo)
+      if (posterLimpo != null) put("poster", posterLimpo)
+      if (backdropLimpo != null) put("backdrop", backdropLimpo)
+      put("temporada", temporadaVal)
+      put("episodio", episodioVal)
+      put("segundo", segundoVal)
+      put("duracao", duracaoVal)
+      put("terminou", terminou)
+      put("vistoEmMs", vistoEmMs)
+      put("updatedAt", FieldValue.serverTimestamp())
+    }
+
+    if (docsConhecidos.contains(chave)) {
       try {
-        docRef.set(createPayload).await()
+        docRef.update(atualizarPayload()).await()
+        return
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: FirebaseFirestoreException) {
+        if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+          docsConhecidos.remove(chave)
+        } else {
+          handleFirestoreError(e, OperationType.UPDATE, path)
+        }
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, path)
+      }
+    }
+
+    val existente = try {
+      docRef.get().await()
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.GET, path)
+    }
+
+    if (!existente.exists()) {
+      try {
+        docRef.set(criarPayload()).await()
+        docsConhecidos.add(chave)
       } catch (e: Exception) {
         handleFirestoreError(e, OperationType.CREATE, path)
       }
     } else {
-      val updatePayload = buildMap<String, Any> {
-        put("titulo", tituloLimpo)
-        if (posterLimpo != null) put("poster", posterLimpo)
-        if (backdropLimpo != null) put("backdrop", backdropLimpo)
-        put("temporada", temporadaVal)
-        put("episodio", episodioVal)
-        put("segundo", segundoVal)
-        put("duracao", duracaoVal)
-        put("terminou", terminou)
-        put("vistoEmMs", vistoEmMs)
-        put("updatedAt", FieldValue.serverTimestamp())
-      }
       try {
-        docRef.update(updatePayload).await()
+        docRef.update(atualizarPayload()).await()
+        docsConhecidos.add(chave)
       } catch (e: Exception) {
         handleFirestoreError(e, OperationType.UPDATE, path)
+      }
+    }
+  }
+
+  /** Salva na nuvem sem depender do ciclo de vida da tela do player. */
+  fun guardarEmSegundoPlano(ctx: Context?, marca: Marca, terminou: Boolean) {
+    val appCtx = ctx?.applicationContext ?: return
+    escopoNuvem.launch {
+      try {
+        guardar(appCtx, marca, terminou = terminou)
+      } catch (_: Exception) {
       }
     }
   }
@@ -222,7 +364,9 @@ object Progresso {
     if (perfilId.isBlank() || !Conta.entrou || id <= 0) return
 
     val registroId = docId(perfilId, tipo, id)
+    val chave = chaveDoc(uid, registroId)
     val path = "users/$uid/progresso/$registroId"
+    docsConhecidos.remove(chave)
     try {
       firestoreDb(appCtx)
         .collection("users")

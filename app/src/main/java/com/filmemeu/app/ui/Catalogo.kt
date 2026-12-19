@@ -47,6 +47,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.platform.testTag
@@ -111,11 +113,13 @@ import com.filmemeu.app.data.Fileira
 import com.filmemeu.app.data.Genero
 import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.Item
+import com.filmemeu.app.data.LicencaAcesso
 import com.filmemeu.app.data.Marca
 import com.filmemeu.app.data.OrigemFileira
 import com.filmemeu.app.data.PainelAdmin
 import com.filmemeu.app.data.Progresso
 import com.filmemeu.app.data.SistemaConfig
+import com.filmemeu.app.data.StatusAcessoUsuario
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
 import com.google.firebase.Firebase
@@ -268,6 +272,7 @@ fun TelaCatalogo(
   buscaAberta: Boolean,
   visivel: Boolean = true,
   sessaoCatalogo: Int = 0,
+  resetInicioTick: Int = 0,
   aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
   aoMudarCarregamento: (Boolean) -> Unit = {},
   aoTrocarAba: (Int) -> Unit,
@@ -278,7 +283,12 @@ fun TelaCatalogo(
   aoSair: () -> Unit,
   aoAbrirAtualizacao: (() -> Unit)? = null,
   anuncios: List<AnuncioSistema> = emptyList(),
-  sistemaConfig: SistemaConfig = SistemaConfig()
+  sistemaConfig: SistemaConfig = SistemaConfig(),
+  statusAcesso: StatusAcessoUsuario = StatusAcessoUsuario(),
+  aoAbrirRenovacao: () -> Unit = {},
+  acessoLiberado: Boolean = true,
+  motivoBloqueioLicenca: com.filmemeu.app.data.MotivoBloqueioAcesso? = null,
+  aoAbrirAtivacao: () -> Unit = {}
 ) {
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -354,9 +364,25 @@ fun TelaCatalogo(
     continuar = sincronizado
   }
 
+  LaunchedEffect(visivel, perfilId) {
+    if (visivel && perfilId != null) {
+      continuar = Guardados.continuar(ctx)
+    }
+  }
+
   val estadoFileiras = rememberLazyListState()
   val estadoMinha = rememberLazyListState()
   val estadoGrade = rememberLazyGridState()
+
+  LaunchedEffect(resetInicioTick) {
+    if (resetInicioTick <= 0) return@LaunchedEffect
+    generoEscolhido = null
+    tipoCategoriaEscolhida = null
+    verTodosTitulo = null
+    verTodosLista = emptyList()
+    continuar = Guardados.continuar(ctx)
+    runCatching { estadoFileiras.scrollToItem(0, 0) }
+  }
 
   var focarCabecalho by remember { mutableStateOf<(() -> Unit)?>(null) }
   val focoAssistirDestaque = remember { FocusRequester() }
@@ -890,11 +916,11 @@ fun TelaCatalogo(
           }
 
           val vemTop10Filmes = async {
-            if (inicio || aba == 1) runCatching { Tmdb.emAlta(Tipo.FILME, 1, infantil).take(10) }.getOrDefault(emptyList())
+            if (inicio || aba == 1) runCatching { Tmdb.top10(Tipo.FILME, infantil) }.getOrDefault(emptyList())
             else emptyList()
           }
           val vemTop10Series = async {
-            if (inicio || aba == 2) runCatching { Tmdb.emAlta(Tipo.SERIE, 1, infantil).take(10) }.getOrDefault(emptyList())
+            if (inicio || aba == 2) runCatching { Tmdb.top10(Tipo.SERIE, infantil) }.getOrDefault(emptyList())
             else emptyList()
           }
           val vemPorqueViu = async {
@@ -1444,6 +1470,15 @@ fun TelaCatalogo(
       }
 
       val bannersDispensados = remember { mutableStateListOf<String>() }
+      var avisoVencimentoDispensado by remember(statusAcesso.assinaturaAteMs, sistemaConfig.cobrancaAtivadaEmMs) {
+        mutableStateOf(false)
+      }
+      val diasAvisoVencimento = remember(statusAcesso, sistemaConfig) {
+        LicencaAcesso.precisaAvisoVencimento3Dias(statusAcesso, sistemaConfig)
+      }
+      val vencimentoContaMs = remember(statusAcesso, sistemaConfig) {
+        LicencaAcesso.calcularVencimentoContaMs(statusAcesso, sistemaConfig)
+      }
       val anuncioBanner = remember(anuncios, ehTv, bannersDispensados.size) {
         PainelAdmin.filtrarAnunciosAtivos(anuncios, ehTv, AnuncioSistema.TIPO_BANNER)
           .firstOrNull { !bannersDispensados.contains(it.id) }
@@ -1451,6 +1486,60 @@ fun TelaCatalogo(
       val anuncioTv = remember(anuncios, ehTv) {
         PainelAdmin.filtrarAnunciosAtivos(anuncios, ehTv, AnuncioSistema.TIPO_TV_RODAPE)
           .firstOrNull()
+      }
+
+      if (!acessoLiberado &&
+        motivoBloqueioLicenca == com.filmemeu.app.data.MotivoBloqueioAcesso.ASSINATURA_VENCIDA &&
+        !buscaAberta && !naGrade && !naShorts && !naMinha
+      ) {
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .padding(horizontal = if (compacto) 14.dp else 24.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF172033))
+            .border(1.dp, Cor.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.VpnKey,
+            contentDescription = null,
+            tint = Cor.accent,
+            modifier = Modifier.size(18.dp)
+          )
+          Text(
+            text = "Acesso expirado • Você pode navegar, mas precisa ativar ou renovar para assistir.",
+            color = Color(0xFFE2E8F0),
+            fontSize = if (compacto) 11.5.sp else 12.5.sp,
+            modifier = Modifier.weight(1f)
+          )
+          Botao(
+            texto = "Ativar conta",
+            jeito = Jeito.PRIMARIO,
+            pequeno = true,
+            modifier = Modifier.testTag("catalog_preview_activate_button")
+          ) {
+            aoAbrirAtivacao()
+          }
+        }
+      }
+
+      if (!avisoVencimentoDispensado && !buscaAberta && !naGrade && !naTv && !naShorts && !naMinha &&
+        diasAvisoVencimento != null && vencimentoContaMs > 0L
+      ) {
+        FaixaAvisoVencimentoPlano(
+          diasRestantes = diasAvisoVencimento,
+          dataVencimentoTexto = formatarDataCurta(vencimentoContaMs),
+          compacto = compacto,
+          modifier = Modifier.padding(
+            horizontal = if (compacto) 14.dp else 24.dp,
+            vertical = 6.dp
+          ),
+          aoRenovar = aoAbrirRenovacao,
+          aoDispensar = { avisoVencimentoDispensado = true }
+        )
       }
 
       if (!buscaAberta && !naGrade && !naTv && !naShorts && !naMinha && anuncioBanner != null) {
@@ -1511,17 +1600,71 @@ fun TelaCatalogo(
                 ativo = baseAtiva,
                 aoSubirParaCabecalho = { subirParaCabecalho() },
                 aoRegistrarFocarPrimeiroItem = { focarPrimeiroItemTv = it },
-                anuncioTv = anuncioTv
+                anuncioTv = anuncioTv,
+                acessoLiberado = acessoLiberado,
+                aoBloquearReproducao = aoAbrirAtivacao
               )
             }
           } else if (naShorts) {
-            TelaShorts(
-              visivel = baseAtiva,
-              sessaoCatalogo = sessaoCatalogo,
-              aoAbrirTitulo = aoAbrirTitulo,
-              aoAssistirDireto = aoAssistirDireto,
-              aoExplorarGrade = { aoTrocarAba(1) }
-            )
+            if (!acessoLiberado) {
+              Box(
+                Modifier
+                  .fillMaxSize()
+                  .background(Cor.bg)
+                  .padding(24.dp),
+                contentAlignment = Alignment.Center
+              ) {
+                Column(
+                  Modifier
+                    .widthIn(max = 420.dp)
+                    .border(1.dp, Cor.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    .background(Cor.panel, RoundedCornerShape(16.dp))
+                    .padding(22.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = Cor.accent,
+                    modifier = Modifier.size(34.dp)
+                  )
+                  Text(
+                    text = "Ative sua conta para ver vídeos",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                  )
+                  Text(
+                    text = "As prévias em vídeo dos Shorts ficam bloqueadas até a ativação. Você pode continuar explorando filmes e séries ou inserir seu código agora.",
+                    color = Cor.muted,
+                    fontSize = 13.sp
+                  )
+                  Botao(
+                    texto = "Ativar conta",
+                    jeito = Jeito.PRIMARIO,
+                    modifier = Modifier.testTag("shorts_locked_activate_button")
+                  ) {
+                    aoAbrirAtivacao()
+                  }
+                  Botao(
+                    texto = "Explorar catálogo",
+                    jeito = Jeito.FANTASMA,
+                    modifier = Modifier.testTag("shorts_locked_explore_button")
+                  ) {
+                    aoTrocarAba(0)
+                  }
+                }
+              }
+            } else {
+              TelaShorts(
+                visivel = baseAtiva,
+                sessaoCatalogo = sessaoCatalogo,
+                aoAbrirTitulo = aoAbrirTitulo,
+                aoAssistirDireto = aoAssistirDireto,
+                aoExplorarGrade = { aoTrocarAba(1) }
+              )
+            }
           } else if (naMinha) {
             MinhaMovFlix(
               continuar = continuar,

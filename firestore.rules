@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     function isValidUserAccount(data) {
-      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+      return (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
              (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
              (!('online' in data) || data.online is bool) &&
@@ -41,7 +41,95 @@ service cloud.firestore {
              (!('dispositivo' in data) || (data.dispositivo is string && data.dispositivo.size() <= 30)) &&
              (!('modelo' in data) || (data.modelo is string && data.modelo.size() <= 80)) &&
              (!('versaoApp' in data) || (data.versaoApp is string && data.versaoApp.size() <= 30)) &&
-             (!('telaAtual' in data) || (data.telaAtual is string && data.telaAtual.size() <= 60));
+             (!('telaAtual' in data) || (data.telaAtual is string && data.telaAtual.size() <= 60)) &&
+             (!('ativado' in data) || data.ativado is bool) &&
+             (!('limitePerfis' in data) || (data.limitePerfis is int && data.limitePerfis >= 0 && data.limitePerfis <= 20)) &&
+             (!('incluiInfantil' in data) || data.incluiInfantil is bool) &&
+             (!('assinaturaAteMs' in data) || (data.assinaturaAteMs is int && data.assinaturaAteMs >= 0)) &&
+             (!('vencimentoManual' in data) || data.vencimentoManual is bool) &&
+             (!('aparelhoHash' in data) || (data.aparelhoHash is string && data.aparelhoHash.size() <= 128)) &&
+             (!('ultimoCodigoUsado' in data) || (data.ultimoCodigoUsado is string && data.ultimoCodigoUsado.size() >= 1 && data.ultimoCodigoUsado.size() <= 32));
+    }
+
+    function isValidCodigoAtivacao(data, codigoId) {
+      return data.codigo is string && data.codigo == codigoId &&
+             data.codigo.size() >= 4 && data.codigo.size() <= 32 &&
+             data.codigo.matches('^[A-Z0-9_\\-]+$') &&
+             data.qtdPerfis is int &&
+             ((data.qtdPerfis >= 1 && data.qtdPerfis <= 4) || (data.qtdPerfis == 0 && data.diasExtra > 0)) &&
+             data.incluiInfantil is bool &&
+             data.diasExtra is int && data.diasExtra >= 0 && data.diasExtra <= 3650 &&
+             data.usado is bool &&
+             data.criadoPorUid is string && data.criadoPorUid.size() >= 1 && data.criadoPorUid.size() <= 128 &&
+             (!('usadoPorUid' in data) || (data.usadoPorUid is string && data.usadoPorUid.size() >= 1 && data.usadoPorUid.size() <= 128)) &&
+             (!('usadoPorEmailMascarado' in data) || (data.usadoPorEmailMascarado is string && data.usadoPorEmailMascarado.size() <= 120)) &&
+             (!('usadoEmMs' in data) || (data.usadoEmMs is int && data.usadoEmMs >= 0));
+    }
+
+    function isValidDispositivo(data, deviceHash) {
+      return data.deviceHash is string && data.deviceHash == deviceHash &&
+             isValidId(data.deviceHash) && data.deviceHash.size() >= 16 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.emailMascarado is string && data.emailMascarado.size() >= 3 && data.emailMascarado.size() <= 120 &&
+             (!('modelo' in data) || (data.modelo is string && data.modelo.size() <= 80));
+    }
+
+    function isValidSessaoPlayer(data, sessionId) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.deviceId is string && data.deviceId == sessionId && isValidId(data.deviceId) &&
+             isValidId(data.perfilId) &&
+             (!('titulo' in data) || (data.titulo is string && data.titulo.size() <= 200)) &&
+             data.ativoEmMs is int && data.ativoEmMs >= 0;
+    }
+
+    function carenciaMaxMsParaSistema() {
+      let sysPath = /databases/$(database)/documents/app_config/sistema_config;
+      let sysAtiva = exists(sysPath) &&
+                     ('cobrancaAtiva' in get(sysPath).data) &&
+                     get(sysPath).data.cobrancaAtiva == true &&
+                     ('cobrancaAtivadaEmMs' in get(sysPath).data) &&
+                     get(sysPath).data.cobrancaAtivadaEmMs > 0;
+      let dias = (sysAtiva && ('diasGratisAposAtivacao' in get(sysPath).data))
+        ? get(sysPath).data.diasGratisAposAtivacao
+        : 30;
+      return sysAtiva
+        ? (get(sysPath).data.cobrancaAtivadaEmMs + (dias * 86400000) + 259200000)
+        : 0;
+    }
+
+    function podeResgatarCodigoNoUsuario(userId) {
+      let codigoId = incoming().ultimoCodigoUsado;
+      let codPath = /databases/$(database)/documents/codigos_ativacao/$(codigoId);
+      let cod = get(codPath).data;
+      let codAfter = getAfter(codPath).data;
+      let prevLim = ('limitePerfis' in existing()) ? existing().limitePerfis : 0;
+      let novoLim = ((prevLim + cod.qtdPerfis) > 4) ? 4 : (prevLim + cod.qtdPerfis);
+      let prevAss = ('assinaturaAteMs' in existing()) ? existing().assinaturaAteMs : 0;
+      let carenciaMs = (('vencimentoManual' in existing()) && existing().vencimentoManual == true)
+        ? 0
+        : carenciaMaxMsParaSistema();
+      let baseMin = (prevAss > request.time.toMillis()) ? prevAss : request.time.toMillis();
+      let baseMax = (carenciaMs > baseMin) ? carenciaMs : baseMin;
+      return isOwner(userId) &&
+             codigoId is string && isValidId(codigoId) &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'ativado', 'limitePerfis', 'incluiInfantil',
+               'assinaturaAteMs', 'ultimoCodigoUsado', 'updatedAt'
+             ]) &&
+             exists(codPath) &&
+             cod.usado == false &&
+             codAfter.usado == true &&
+             codAfter.usadoPorUid == request.auth.uid &&
+             (cod.qtdPerfis >= 1 || prevLim >= 1) &&
+             incoming().ativado == true &&
+             incoming().limitePerfis == novoLim &&
+             incoming().incluiInfantil == ((('incluiInfantil' in existing()) ? existing().incluiInfantil : false) || cod.incluiInfantil) &&
+             (
+               (cod.diasExtra == 0 && (!('assinaturaAteMs' in incoming()) || incoming().assinaturaAteMs == prevAss)) ||
+               (cod.diasExtra > 0 && incoming().assinaturaAteMs is int &&
+                incoming().assinaturaAteMs >= (baseMin + ((cod.diasExtra - 3) * 86400000)) &&
+                incoming().assinaturaAteMs <= (baseMax + ((cod.diasExtra + 15) * 86400000)))
+             );
     }
 
     function isValidPerfil(data) {
@@ -157,7 +245,14 @@ service cloud.firestore {
       return data.manutencaoAtiva is bool &&
              data.manutencaoMensagem is string && data.manutencaoMensagem.size() <= 400 &&
              data.tvAoVivoAtiva is bool &&
-             data.atualizadoPorUid is string && data.atualizadoPorUid.size() >= 1 && data.atualizadoPorUid.size() <= 128;
+             data.atualizadoPorUid is string && data.atualizadoPorUid.size() >= 1 && data.atualizadoPorUid.size() <= 128 &&
+             (!('cobrancaAtiva' in data) || data.cobrancaAtiva is bool) &&
+             (!('cobrancaAtivadaEmMs' in data) || (data.cobrancaAtivadaEmMs is int && data.cobrancaAtivadaEmMs >= 0)) &&
+             (!('diasGratisAposAtivacao' in data) || (data.diasGratisAposAtivacao is int && data.diasGratisAposAtivacao >= 1 && data.diasGratisAposAtivacao <= 365)) &&
+             (!('precoPerfilCentavos' in data) || (data.precoPerfilCentavos is int && data.precoPerfilCentavos >= 0 && data.precoPerfilCentavos <= 1000000)) &&
+             (!('precoRenovacaoCentavos' in data) || (data.precoRenovacaoCentavos is int && data.precoRenovacaoCentavos >= 0 && data.precoRenovacaoCentavos <= 1000000)) &&
+             (!('chavePixManual' in data) || (data.chavePixManual is string && data.chavePixManual.size() <= 200)) &&
+             (!('pixApiUrl' in data) || (data.pixApiUrl is string && data.pixApiUrl.size() <= 500 && (data.pixApiUrl == '' || data.pixApiUrl.matches('^https?://.+'))));
     }
 
     match /users/{userId} {
@@ -170,7 +265,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'uid', 'displayName', 'email', 'online', 'lastSeenMs',
                          'dispositivo', 'modelo', 'versaoApp', 'telaAtual',
-                         'createdAt', 'updatedAt'
+                         'aparelhoHash', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().uid == request.auth.uid &&
                        incoming().createdAt is timestamp &&
@@ -179,36 +274,49 @@ service cloud.firestore {
                        incoming().updatedAt <= request.time &&
                        isValidUserAccount(incoming());
 
-      allow update: if isOwner(userId) &&
-                       isValidId(userId) &&
+      allow update: if isValidId(userId) &&
                        isValidUserAccount(incoming()) &&
-                       incoming().uid == existing().uid &&
-                       incoming().createdAt == existing().createdAt &&
+                       (!('uid' in existing()) || incoming().uid == existing().uid) &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().updatedAt is timestamp &&
                        incoming().updatedAt <= request.time &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'email', 'online', 'lastSeenMs',
-                         'dispositivo', 'modelo', 'versaoApp', 'telaAtual', 'updatedAt'
-                       ]);
+                       (
+                         (isOwner(userId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'displayName', 'email', 'online', 'lastSeenMs',
+                            'dispositivo', 'modelo', 'versaoApp', 'telaAtual',
+                            'aparelhoHash', 'updatedAt'
+                          ]) &&
+                          (!('aparelhoHash' in existing()) ||
+                           existing().aparelhoHash == '' ||
+                           !('aparelhoHash' in incoming()) ||
+                           incoming().aparelhoHash == existing().aparelhoHash)) ||
+                         podeResgatarCodigoNoUsuario(userId) ||
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'ativado', 'limitePerfis', 'incluiInfantil',
+                            'assinaturaAteMs', 'vencimentoManual', 'aparelhoHash', 'updatedAt'
+                          ]))
+                       );
 
-      allow delete: if isOwner(userId) && isValidId(userId);
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId);
 
       match /perfis/{perfilId} {
-        allow get: if isOwner(userId) && isValidId(perfilId);
-        allow list: if isOwner(userId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(perfilId);
+        allow list: if isOwner(userId) || isAdmin();
 
-        allow create: if isOwner(userId) &&
+        allow create: if (isOwner(userId) || isAdmin()) &&
                          isValidId(perfilId) &&
                          incoming().keys().hasAll(['userId', 'nome', 'infantil', 'cor', 'figura', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'nome', 'infantil', 'cor', 'figura', 'createdAt', 'updatedAt']) &&
-                         incoming().userId == request.auth.uid &&
+                         incoming().userId == userId &&
                          incoming().createdAt is timestamp &&
                          incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp &&
                          incoming().updatedAt <= request.time &&
                          isValidPerfil(incoming());
 
-        allow update: if isOwner(userId) &&
+        allow update: if (isOwner(userId) || isAdmin()) &&
                          isValidId(perfilId) &&
                          isValidPerfil(incoming()) &&
                          incoming().userId == existing().userId &&
@@ -218,12 +326,13 @@ service cloud.firestore {
                          incoming().updatedAt <= request.time &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'cor', 'figura', 'updatedAt']);
 
-        allow delete: if isOwner(userId) && isValidId(perfilId) && existing().infantil == false;
+        allow delete: if isValidId(perfilId) &&
+                         ((isOwner(userId) && existing().infantil == false) || isAdmin());
       }
 
       match /progresso/{progressoId} {
-        allow get: if isOwner(userId) && isValidId(progressoId);
-        allow list: if isOwner(userId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(progressoId);
+        allow list: if isOwner(userId) || isAdmin();
 
         allow create: if isOwner(userId) &&
                          isValidId(progressoId) &&
@@ -260,12 +369,12 @@ service cloud.firestore {
                            'segundo', 'duracao', 'terminou', 'vistoEmMs', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(progressoId);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(progressoId);
       }
 
       match /favoritos/{favoritoId} {
-        allow get: if isOwner(userId) && isValidId(favoritoId);
-        allow list: if isOwner(userId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(favoritoId);
+        allow list: if isOwner(userId) || isAdmin();
 
         allow create: if isOwner(userId) &&
                          isValidId(favoritoId) &&
@@ -300,12 +409,12 @@ service cloud.firestore {
                            'salvoEmMs', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(favoritoId);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(favoritoId);
       }
 
       match /favoritos_tv/{favTvId} {
-        allow get: if isOwner(userId) && isValidId(favTvId);
-        allow list: if isOwner(userId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(favTvId);
+        allow list: if isOwner(userId) || isAdmin();
 
         allow create: if isOwner(userId) &&
                          isValidId(favTvId) &&
@@ -335,8 +444,127 @@ service cloud.firestore {
                            'nome', 'salvoEmMs', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(favTvId);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(favTvId);
       }
+
+      match /sessoes_player/{sessionId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(sessionId);
+        allow list: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'deviceId', 'perfilId', 'ativoEmMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'deviceId', 'perfilId', 'titulo', 'ativoEmMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidSessaoPlayer(incoming(), sessionId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidSessaoPlayer(incoming(), sessionId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().deviceId == existing().deviceId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'perfilId', 'titulo', 'ativoEmMs', 'updatedAt'
+                         ]);
+
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(sessionId);
+      }
+    }
+
+    match /codigos_ativacao/{codigoId} {
+      allow get: if (isAdmin() || isSignedIn()) && isValidId(codigoId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(codigoId) &&
+                       incoming().keys().hasAll([
+                         'codigo', 'qtdPerfis', 'incluiInfantil', 'diasExtra',
+                         'usado', 'criadoPorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'codigo', 'qtdPerfis', 'incluiInfantil', 'diasExtra',
+                         'usado', 'criadoPorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().usado == false &&
+                       incoming().criadoPorUid == request.auth.uid &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidCodigoAtivacao(incoming(), codigoId);
+
+      allow update: if isValidId(codigoId) &&
+                       isValidCodigoAtivacao(incoming(), codigoId) &&
+                       incoming().codigo == existing().codigo &&
+                       incoming().qtdPerfis == existing().qtdPerfis &&
+                       incoming().incluiInfantil == existing().incluiInfantil &&
+                       incoming().diasExtra == existing().diasExtra &&
+                       incoming().criadoPorUid == existing().criadoPorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSignedIn() &&
+                           existing().usado == false &&
+                           incoming().usado == true &&
+                           incoming().usadoPorUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'usado', 'usadoPorUid', 'usadoPorEmailMascarado', 'usadoEmMs', 'updatedAt'
+                           ]) &&
+                           existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                           getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.ultimoCodigoUsado == codigoId &&
+                           getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.ativado == true
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidId(codigoId);
+    }
+
+    match /dispositivos/{deviceHash} {
+      allow get: if (isAdmin() || isSignedIn()) && isValidId(deviceHash);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(deviceHash) &&
+                       incoming().keys().hasAll([
+                         'deviceHash', 'userId', 'emailMascarado', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'deviceHash', 'userId', 'emailMascarado', 'modelo', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidDispositivo(incoming(), deviceHash);
+
+      allow update: if (isOwner(existing().userId) || isAdmin()) &&
+                       isValidId(deviceHash) &&
+                       isValidDispositivo(incoming(), deviceHash) &&
+                       incoming().deviceHash == existing().deviceHash &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'emailMascarado', 'modelo', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(deviceHash);
     }
 
     match /app_config/{configId} {
@@ -384,6 +612,9 @@ service cloud.firestore {
                           ]) &&
                           incoming().keys().hasOnly([
                             'manutencaoAtiva', 'manutencaoMensagem', 'tvAoVivoAtiva',
+                            'cobrancaAtiva', 'cobrancaAtivadaEmMs', 'diasGratisAposAtivacao',
+                            'precoPerfilCentavos', 'precoRenovacaoCentavos',
+                            'chavePixManual', 'pixApiUrl',
                             'atualizadoPorUid', 'createdAt', 'updatedAt'
                           ]) &&
                           isValidSistemaConfig(incoming()))
@@ -416,6 +647,9 @@ service cloud.firestore {
                           isValidSistemaConfig(incoming()) &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'manutencaoAtiva', 'manutencaoMensagem', 'tvAoVivoAtiva',
+                            'cobrancaAtiva', 'cobrancaAtivadaEmMs', 'diasGratisAposAtivacao',
+                            'precoPerfilCentavos', 'precoRenovacaoCentavos',
+                            'chavePixManual', 'pixApiUrl',
                             'atualizadoPorUid', 'updatedAt'
                           ]))
                        );

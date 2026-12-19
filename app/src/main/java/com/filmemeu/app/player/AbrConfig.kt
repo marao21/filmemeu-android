@@ -44,21 +44,21 @@ object AbrConfig {
   const val MAX_ALTURA_POUCA_RAM = 720 // Teto 720p em TV Box / celulares com pouca RAM
 
   // Tempos de buffer (em milissegundos)
-  const val MIN_BUFFER_MS = 18_000 // Mantem pelo menos 18s na frente
-  const val MAX_BUFFER_MS_PADRAO = 50_000 // Teto de 50s pre-carregados
-  const val MAX_BUFFER_MS_POUCA_RAM = 32_000
-  const val BUFFER_INICIO_MS = 1_500 // Comeca a reproduzir rapido com 1.5s
-  const val BUFFER_REBUFFER_MS = 3_000 // Retoma apos rebuffer com 3s estaveis
-  const val BACK_BUFFER_MS = 5_000 // Mantem 5s atras para retrocesso instantaneo
-  const val TARGET_BUFFER_BYTES_PADRAO = 24 * 1024 * 1024
-  const val TARGET_BUFFER_BYTES_POUCA_RAM = 16 * 1024 * 1024
+  const val MIN_BUFFER_MS = 15_000 // Mantem pelo menos 15s na frente
+  const val MAX_BUFFER_MS_PADRAO = 45_000 // Teto de 45s pre-carregados
+  const val MAX_BUFFER_MS_POUCA_RAM = 28_000
+  const val BUFFER_INICIO_MS = 850 // Comeca a reproduzir muito mais rapido (~0.85s)
+  const val BUFFER_REBUFFER_MS = 2_200 // Retoma apos rebuffer com 2.2s estaveis
+  const val BACK_BUFFER_MS = 4_000 // Mantem 4s atras para retrocesso rapido
+  const val TARGET_BUFFER_BYTES_PADRAO = 20 * 1024 * 1024
+  const val TARGET_BUFFER_BYTES_POUCA_RAM = 14 * 1024 * 1024
 
   // Parametros de adaptacao do bitrate (ABR)
-  const val TEMPO_SUBIR_QUALIDADE_MS = 14_000 // Sobe qualidade apos 14s de banda folgada
-  const val TEMPO_DESCER_QUALIDADE_MS = 1_800 // Cai rapido (1.8s) se a rede oscilar para nao travar
-  const val MIN_RETER_AO_DESCARTAR_MS = 15_000
+  const val TEMPO_SUBIR_QUALIDADE_MS = 12_000 // Sobe qualidade apos 12s de banda folgada
+  const val TEMPO_DESCER_QUALIDADE_MS = 1_600 // Cai rapido (1.6s) se a rede oscilar para nao travar
+  const val MIN_RETER_AO_DESCARTAR_MS = 12_000
   const val FRACAO_BANDA = 0.65f // Usa ate 65% da banda medida para manter folga e evitar engasgos
-  const val BITRATE_INICIAL_BPS = 2_500_000L // Estimativa inicial (~720p) antes da primeira medicao
+  const val BITRATE_INICIAL_BPS = 1_800_000L // Estimativa inicial leve para abrir o primeiro segmento depressa
 
   fun ehDispositivoPoucaRam(ctx: Context): Boolean {
     val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager

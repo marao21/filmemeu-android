@@ -124,7 +124,8 @@ fun TelaDetalhe(
   aoVoltar: () -> Unit,
   aoAssistir: (temporada: Int, episodio: Int, posicao: Long, iniciarDoInicio: Boolean) -> Unit,
   aoAbrirOutro: (Item) -> Unit,
-  aoAbrirAtualizacao: (() -> Unit)? = null
+  aoAbrirAtualizacao: (() -> Unit)? = null,
+  acessoLiberado: Boolean = true
 ) {
   val ctx = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -177,6 +178,9 @@ fun TelaDetalhe(
   var recuperarFocoEpisodios by remember(item.id) { mutableStateOf<(() -> Unit)?>(null) }
 
   LaunchedEffect(item.id, episodiosAbertos) {
+    if (!episodiosAbertos) {
+      recuperarFocoEpisodios = null
+    }
     aoRegistrarRecuperarFoco {
       runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
       if (episodiosAbertos) {
@@ -254,6 +258,8 @@ fun TelaDetalhe(
     ) {
       val completo = try {
         Tmdb.detalhe(item.tipo, item.id)
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
       } catch (_: Exception) {
         null
       }
@@ -273,21 +279,40 @@ fun TelaDetalhe(
     if (item.tipo.ehSerie) {
       temporadas = try {
         Tmdb.temporadas(item.id)
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
       } catch (_: Exception) {
         emptyList()
+      }
+      if (temporadas.isNotEmpty()) {
+        val parada = Guardados.ondeParouSerie(ctx, item.tipo, item.id, temporadas)
+        if (parada.fracao >= 1f && Guardados.ehUltimoEpisodioSerie(parada.temporada, parada.episodio, temporadas)) {
+          Guardados.marcarSerieFinalizada(ctx, item.tipo, item.id, parada.temporada, parada.episodio)
+          recarregarProgresso++
+        }
       }
     }
     parecidos = try {
       Tmdb.parecidos(item.tipo, item.id, infantil)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
     } catch (_: Exception) {
       emptyList()
     }
-    // Aguarda a abertura da tela assentar antes de iniciar o WebView do trailer na TV Box.
-    delay(750)
-    trailerKey = try {
-      Tmdb.trailer(item.tipo, item.id)
-    } catch (_: Exception) {
-      null
+    if (acessoLiberado && !episodiosAbertos) {
+      // Aguarda a abertura da tela assentar antes de iniciar o WebView do trailer na TV Box.
+      delay(750)
+      if (!episodiosAbertos) {
+        trailerKey = try {
+          Tmdb.trailer(item.tipo, item.id)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          null
+        }
+      }
+    } else {
+      trailerKey = null
     }
   }
 

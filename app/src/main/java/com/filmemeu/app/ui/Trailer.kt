@@ -232,9 +232,12 @@ fun TrailerEmbutido(
                 aoMudarEstado(false, false, false)
                 renderFalhou = true
               }
-              runCatching {
-                (view?.parent as? ViewGroup)?.removeView(view)
-                view?.destroy()
+              if (view != null && view.tag != "destruido") {
+                view.tag = "destruido"
+                runCatching {
+                  (view.parent as? ViewGroup)?.removeView(view)
+                  view.destroy()
+                }
               }
               return true
             }
@@ -275,16 +278,18 @@ fun TrailerEmbutido(
     },
     onRelease = { view ->
       aoCriarWebView(null)
-      if (view is WebView) {
+      if (view is WebView && view.tag != "destruido") {
+        view.tag = "destruido"
         runCatching {
           view.removeJavascriptInterface("AndroidTrailer")
           view.webChromeClient = null
           view.stopLoading()
           view.onPause()
-          view.clearHistory()
           view.removeAllViews()
           (view.parent as? ViewGroup)?.removeView(view)
-          view.destroy()
+        }
+        mainHandler.post {
+          runCatching { view.destroy() }
         }
       }
     },

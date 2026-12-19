@@ -953,4 +953,544 @@ test("Admin Ads & System Config (/app_config/sistema_anuncio & sistema_config): 
   await assertSucceeds(aliceDb.collection("app_config").doc("sistema_config").get());
   await assertFails(adsRef.delete());
   await assertFails(sysRef.delete());
+
+  // Admin can update billing toggle, prices, and Pix gateway config in sistema_config
+  await assertSucceeds(
+    sysRef.update({
+      cobrancaAtiva: true,
+      cobrancaAtivadaEmMs: Date.now() - 1000,
+      diasGratisAposAtivacao: 30,
+      precoPerfilCentavos: 1000,
+      precoRenovacaoCentavos: 1500,
+      chavePixManual: "pix@movflix.com",
+      pixApiUrl: "https://example.supabase.co/functions/v1/pix",
+      atualizadoPorUid: ADMIN_UID,
+      updatedAt: updated,
+    })
+  );
+
+  // Invalid pixApiUrl scheme must fail even for admin
+  await assertFails(
+    sysRef.update({
+      pixApiUrl: "ftp://bad-url.com",
+      atualizadoPorUid: ADMIN_UID,
+      updatedAt: updated,
+    })
+  );
+});
+
+test("Activation codes (/codigos_ativacao): admin batch generation, atomic single-use claim, stacking, and anti-spoofing", async () => {
+  const ADMIN_UID = "admin_kelly_1";
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "kellyzauso@gmail.com",
+    email_verified: true,
+  }).firestore();
+
+  const created = new Date(Date.now() - 15000);
+  const updated = new Date(Date.now() - 1000);
+
+  // Create Alice & Bob user docs (must NOT allow self-activation on create)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      ativado: true,
+      limitePerfis: 5,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      email: "alice@example.com",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).set({
+      uid: BOB_UID,
+      email: "bob@example.com",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Owner cannot self-activate or inflate limitePerfis directly
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      ativado: true,
+      limitePerfis: 3,
+      updatedAt: updated,
+    })
+  );
+
+  // Non-admin cannot create or list activation codes
+  await assertFails(aliceDb.collection("codigos_ativacao").get());
+  await assertFails(unauthDb.collection("codigos_ativacao").doc("MVF-1111").get());
+  await assertFails(
+    aliceDb.collection("codigos_ativacao").doc("MVF-FAKE").set({
+      codigo: "MVF-FAKE",
+      qtdPerfis: 3,
+      incluiInfantil: true,
+      diasExtra: 0,
+      usado: false,
+      criadoPorUid: ALICE_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Admin creates two single-use activation codes (no expiry)
+  await assertSucceeds(
+    adminDb.collection("codigos_ativacao").doc("MVF-AAA1").set({
+      codigo: "MVF-AAA1",
+      qtdPerfis: 1,
+      incluiInfantil: true,
+      diasExtra: 0,
+      usado: false,
+      criadoPorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("codigos_ativacao").doc("MVF-BBB2").set({
+      codigo: "MVF-BBB2",
+      qtdPerfis: 2,
+      incluiInfantil: false,
+      diasExtra: 30,
+      usado: false,
+      criadoPorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Admin can list all codes
+  await assertSucceeds(adminDb.collection("codigos_ativacao").get());
+
+  // User cannot mark code used alone without atomically updating /users/{uid}
+  await assertFails(
+    aliceDb.collection("codigos_ativacao").doc("MVF-AAA1").update({
+      usado: true,
+      usadoPorUid: ALICE_UID,
+      usadoEmMs: Date.now() - 1000,
+      updatedAt: updated,
+    })
+  );
+
+  // Atomic batch: Alice redeems MVF-AAA1 (1 adult profile + Kids)
+  const batch1 = aliceDb.batch();
+  batch1.update(aliceDb.collection("codigos_ativacao").doc("MVF-AAA1"), {
+    usado: true,
+    usadoPorUid: ALICE_UID,
+    usadoPorEmailMascarado: "al***@example.com",
+    usadoEmMs: Date.now() - 1000,
+    updatedAt: updated,
+  });
+  batch1.update(aliceDb.collection("users").doc(ALICE_UID), {
+    ativado: true,
+    limitePerfis: 1,
+    incluiInfantil: true,
+    assinaturaAteMs: 0,
+    ultimoCodigoUsado: "MVF-AAA1",
+    updatedAt: updated,
+  });
+  await assertSucceeds(batch1.commit());
+
+  // Cheating profile count in atomic batch must fail
+  const batchCheat = aliceDb.batch();
+  batchCheat.update(aliceDb.collection("codigos_ativacao").doc("MVF-BBB2"), {
+    usado: true,
+    usadoPorUid: ALICE_UID,
+    usadoEmMs: Date.now() - 1000,
+    updatedAt: updated,
+  });
+  batchCheat.update(aliceDb.collection("users").doc(ALICE_UID), {
+    ativado: true,
+    limitePerfis: 10, // MVF-BBB2 only grants +2 (1 + 2 = 3, NOT 10)
+    incluiInfantil: true,
+    assinaturaAteMs: Date.now() + 30 * 86400000,
+    ultimoCodigoUsado: "MVF-BBB2",
+    updatedAt: updated,
+  });
+  await assertFails(batchCheat.commit());
+
+  // Bob CANNOT reuse MVF-AAA1 that Alice already redeemed
+  const batchBobReuse = bobDb.batch();
+  batchBobReuse.update(bobDb.collection("codigos_ativacao").doc("MVF-AAA1"), {
+    usado: true,
+    usadoPorUid: BOB_UID,
+    usadoEmMs: Date.now() - 1000,
+    updatedAt: updated,
+  });
+  batchBobReuse.update(bobDb.collection("users").doc(BOB_UID), {
+    ativado: true,
+    limitePerfis: 1,
+    incluiInfantil: true,
+    assinaturaAteMs: 0,
+    ultimoCodigoUsado: "MVF-AAA1",
+    updatedAt: updated,
+  });
+  await assertFails(batchBobReuse.commit());
+
+  // Alice redeems MVF-BBB2 to stack +2 profiles (= 3) and +30 days
+  const batch2 = aliceDb.batch();
+  batch2.update(aliceDb.collection("codigos_ativacao").doc("MVF-BBB2"), {
+    usado: true,
+    usadoPorUid: ALICE_UID,
+    usadoPorEmailMascarado: "al***@example.com",
+    usadoEmMs: Date.now() - 1000,
+    updatedAt: updated,
+  });
+  batch2.update(aliceDb.collection("users").doc(ALICE_UID), {
+    ativado: true,
+    limitePerfis: 3,
+    incluiInfantil: true,
+    assinaturaAteMs: Date.now() + 30 * 86400000,
+    ultimoCodigoUsado: "MVF-BBB2",
+    updatedAt: updated,
+  });
+  await assertSucceeds(batch2.commit());
+
+  // Admin creates a pure-renewal code (0 extra profiles, +30 days)
+  await assertSucceeds(
+    adminDb.collection("codigos_ativacao").doc("MVF-REN1").set({
+      codigo: "MVF-REN1",
+      qtdPerfis: 0,
+      incluiInfantil: false,
+      diasExtra: 30,
+      usado: false,
+      criadoPorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Unactivated Bob CANNOT use a pure-renewal code as his first activation
+  const batchBobRenewalOnly = bobDb.batch();
+  batchBobRenewalOnly.update(bobDb.collection("codigos_ativacao").doc("MVF-REN1"), {
+    usado: true,
+    usadoPorUid: BOB_UID,
+    usadoEmMs: Date.now() - 1000,
+    updatedAt: updated,
+  });
+  batchBobRenewalOnly.update(bobDb.collection("users").doc(BOB_UID), {
+    ativado: true,
+    limitePerfis: 0,
+    incluiInfantil: false,
+    assinaturaAteMs: Date.now() + 30 * 86400000,
+    ultimoCodigoUsado: "MVF-REN1",
+    updatedAt: updated,
+  });
+  await assertFails(batchBobRenewalOnly.commit());
+
+  // Already-activated Alice CAN redeem MVF-REN1 without changing her 3-profile limit
+  const batchAliceRenew = aliceDb.batch();
+  batchAliceRenew.update(aliceDb.collection("codigos_ativacao").doc("MVF-REN1"), {
+    usado: true,
+    usadoPorUid: ALICE_UID,
+    usadoEmMs: Date.now() - 1000,
+    updatedAt: updated,
+  });
+  batchAliceRenew.update(aliceDb.collection("users").doc(ALICE_UID), {
+    ativado: true,
+    limitePerfis: 3,
+    incluiInfantil: true,
+    assinaturaAteMs: Date.now() + 60 * 86400000,
+    ultimoCodigoUsado: "MVF-REN1",
+    updatedAt: updated,
+  });
+  await assertSucceeds(batchAliceRenew.commit());
+
+  // Admin configures active billing with 3 days left in grace period; Bob (with assinaturaAteMs=0) activates 0d code and renews early preserving base due day
+  const diaGratisInicio = Date.now() - 27 * 86400000;
+  await assertSucceeds(
+    adminDb.collection("app_config").doc("sistema_config").set({
+      manutencaoAtiva: false,
+      manutencaoMensagem: "",
+      tvAoVivoAtiva: true,
+      cobrancaAtiva: true,
+      cobrancaAtivadaEmMs: diaGratisInicio,
+      diasGratisAposAtivacao: 30,
+      atualizadoPorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: updated,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("codigos_ativacao").doc("MVF-BOB0").set({
+      codigo: "MVF-BOB0",
+      qtdPerfis: 1,
+      incluiInfantil: false,
+      diasExtra: 0,
+      usado: false,
+      criadoPorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  const batchBob0 = bobDb.batch();
+  batchBob0.update(bobDb.collection("codigos_ativacao").doc("MVF-BOB0"), {
+    usado: true,
+    usadoPorUid: BOB_UID,
+    usadoEmMs: Date.now() - 1000,
+    updatedAt: updated,
+  });
+  batchBob0.update(bobDb.collection("users").doc(BOB_UID), {
+    ativado: true,
+    limitePerfis: 1,
+    incluiInfantil: false,
+    assinaturaAteMs: 0,
+    ultimoCodigoUsado: "MVF-BOB0",
+    updatedAt: updated,
+  });
+  await assertSucceeds(batchBob0.commit());
+
+  await assertSucceeds(
+    adminDb.collection("codigos_ativacao").doc("MVF-RENCAL").set({
+      codigo: "MVF-RENCAL",
+      qtdPerfis: 0,
+      incluiInfantil: false,
+      diasExtra: 30,
+      usado: false,
+      criadoPorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  const batchBobGraceRenew = bobDb.batch();
+  batchBobGraceRenew.update(bobDb.collection("codigos_ativacao").doc("MVF-RENCAL"), {
+    usado: true,
+    usadoPorUid: BOB_UID,
+    usadoEmMs: Date.now() - 1000,
+    updatedAt: updated,
+  });
+  batchBobGraceRenew.update(bobDb.collection("users").doc(BOB_UID), {
+    ativado: true,
+    limitePerfis: 1,
+    incluiInfantil: false,
+    assinaturaAteMs: Date.now() + 34 * 86400000,
+    ultimoCodigoUsado: "MVF-RENCAL",
+    updatedAt: updated,
+  });
+  await assertSucceeds(batchBobGraceRenew.commit());
+
+  // Admin can directly grant extra profile/days on Alice's doc, and delete unused codes
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      limitePerfis: 4,
+      updatedAt: updated,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("codigos_ativacao").doc("MVF-TEMP").set({
+      codigo: "MVF-TEMP",
+      qtdPerfis: 1,
+      incluiInfantil: false,
+      diasExtra: 0,
+      usado: false,
+      criadoPorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(adminDb.collection("codigos_ativacao").doc("MVF-TEMP").delete());
+});
+
+test("Device Lock (/dispositivos) & Simultaneous Player Sessions (sessoes_player): anti-hijack, admin unlink, and owner-only leases", async () => {
+  const ADMIN_UID = "admin_kelly_1";
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "kellyzauso@gmail.com",
+    email_verified: true,
+  }).firestore();
+
+  const created = new Date(Date.now() - 10000);
+  const updated = new Date(Date.now() - 1000);
+  const devHash = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
+  // Alice creates her user doc and binds this hardware device to her account
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      email: "alice@example.com",
+      aparelhoHash: devHash,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("dispositivos").doc(devHash).set({
+      deviceHash: devHash,
+      userId: ALICE_UID,
+      emailMascarado: "al***@example.com",
+      modelo: "Samsung S24",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Regular users cannot list all devices
+  await assertFails(aliceDb.collection("dispositivos").get());
+
+  // Bob can check the device lock (single doc get) and sees Alice owns it, CANNOT overwrite or delete it
+  await assertSucceeds(bobDb.collection("dispositivos").doc(devHash).get());
+  await assertFails(
+    bobDb.collection("dispositivos").doc(devHash).set({
+      deviceHash: devHash,
+      userId: BOB_UID,
+      emailMascarado: "bo***@example.com",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    bobDb.collection("dispositivos").doc(devHash).update({
+      emailMascarado: "bo***@example.com",
+      updatedAt: updated,
+    })
+  );
+  await assertFails(bobDb.collection("dispositivos").doc(devHash).delete());
+
+  // Admin CAN list/query dispositivos and unlink (delete lock + clear user aparelhoHash)
+  await assertSucceeds(adminDb.collection("dispositivos").get());
+  await assertSucceeds(
+    adminDb.collection("dispositivos").where("userId", "==", ALICE_UID).get()
+  );
+  await assertSucceeds(adminDb.collection("dispositivos").doc(devHash).delete());
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      aparelhoHash: "",
+      updatedAt: updated,
+    })
+  );
+
+  // Simultaneous player sessions (owner-only CRUD)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sessoes_player").doc(devHash).set({
+      userId: ALICE_UID,
+      deviceId: devHash,
+      perfilId: "principal",
+      titulo: "Filme Teste",
+      ativoEmMs: Date.now() - 1000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sessoes_player").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sessoes_player").doc(devHash).update({
+      ativoEmMs: Date.now(),
+      updatedAt: updated,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("sessoes_player").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sessoes_player").doc(devHash).delete()
+  );
+});
+
+test("Admin manual user lifecycle: list/delete profiles (including Infantil), manual expiry/suspend, and delete user account", async () => {
+  const ADMIN_UID = "admin_kelly_1";
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "kellyzauso@gmail.com",
+    email_verified: true,
+  }).firestore();
+
+  const created = new Date(Date.now() - 10000);
+  const updated = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      email: "alice@example.com",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("perfis").doc("principal").set({
+      userId: ALICE_UID,
+      nome: "Alice",
+      infantil: false,
+      cor: "#38bdf8",
+      figura: "sorriso",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("perfis").doc("infantil").set({
+      userId: ALICE_UID,
+      nome: "Infantil",
+      infantil: true,
+      cor: "#f59e0b",
+      figura: "sorriso",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Non-admin Bob cannot list/delete Alice's profiles or delete Alice's account
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("perfis").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("perfis").doc("principal").delete());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).delete());
+
+  // Admin can adjust vencimentoManual, suspend account, list & delete any profile (including Infantil), and delete the user doc
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      ativado: true,
+      limitePerfis: 2,
+      incluiInfantil: true,
+      assinaturaAteMs: Date.now() - 86400000,
+      vencimentoManual: true,
+      updatedAt: updated,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      ativado: false,
+      limitePerfis: 0,
+      incluiInfantil: false,
+      assinaturaAteMs: 0,
+      vencimentoManual: false,
+      updatedAt: updated,
+    })
+  );
+
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).collection("perfis").get());
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).collection("perfis").doc("infantil").delete());
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).collection("perfis").doc("principal").delete());
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).delete());
 });

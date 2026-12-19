@@ -297,7 +297,7 @@ fun CarrosselFocoFixo(
   val itemFocadoAtual = itens[indiceAtivo.coerceIn(0, itens.lastIndex)]
   val chaveFocadoAtual = "${itemFocadoAtual.tipo.chave}:${itemFocadoAtual.id}"
 
-  // Carrega detalhes + logo + classificacao do item em foco com chamada unica e aquece os 2 proximos.
+  // Carrega detalhes + logo + classificacao do item em foco apos leve debounce (evita rajadas ao passar rapido pelo D-pad).
   LaunchedEffect(linhaFocada, ativo, chaveFocadoAtual) {
     if (!linhaFocada || !ativo) return@LaunchedEffect
     val loader = ctx.imageLoader
@@ -317,7 +317,7 @@ fun CarrosselFocoFixo(
       detalhesEmTela[chaveFocadoAtual] = emCache
       aquecerLogo(emCache.detalhe?.logo ?: itemFocadoAtual.logo)
     } else {
-      delay(95)
+      delay(240)
       val (det, cls) = runCatching {
         Tmdb.enriquecerFoco(itemFocadoAtual.tipo, itemFocadoAtual.id)
       }.getOrNull() ?: (null to null)
@@ -329,30 +329,27 @@ fun CarrosselFocoFixo(
       }
     }
 
-    // Pre-enriquece suavemente os 2 proximos itens da fileira para navegacao instantanea.
-    delay(110)
-    val fimPre = (indiceAtivo + 2).coerceAtMost(itensAtuais.lastIndex)
-    for (proxIdx in (indiceAtivo + 1)..fimPre) {
-      val prox = itensAtuais.getOrNull(proxIdx) ?: continue
-      val chaveProx = "${prox.tipo.chave}:${prox.id}"
-      val ja = DetalhesFocoCache.ler(chaveProx)
-      if (ja != null) {
-        detalhesEmTela.putIfAbsent(chaveProx, ja)
-        aquecerLogo(ja.detalhe?.logo ?: prox.logo)
-      } else {
-        val (dProx, cProx) = runCatching { Tmdb.enriquecerFoco(prox.tipo, prox.id) }.getOrNull() ?: continue
-        if (dProx != null || cProx != null) {
-          val enriqProx = EnriquecimentoFoco(dProx, cProx)
-          DetalhesFocoCache.salvar(chaveProx, enriqProx)
-          detalhesEmTela[chaveProx] = enriqProx
-          aquecerLogo(dProx?.logo ?: prox.logo)
-        }
+    // Pre-enriquece apenas o proximo item vizinho se o usuario permanecer parado na vaga.
+    delay(220)
+    val prox = itensAtuais.getOrNull(indiceAtivo + 1) ?: return@LaunchedEffect
+    val chaveProx = "${prox.tipo.chave}:${prox.id}"
+    val ja = DetalhesFocoCache.ler(chaveProx)
+    if (ja != null) {
+      detalhesEmTela.putIfAbsent(chaveProx, ja)
+      aquecerLogo(ja.detalhe?.logo ?: prox.logo)
+    } else {
+      val (dProx, cProx) = runCatching { Tmdb.enriquecerFoco(prox.tipo, prox.id) }.getOrNull() ?: return@LaunchedEffect
+      if (dProx != null || cProx != null) {
+        val enriqProx = EnriquecimentoFoco(dProx, cProx)
+        DetalhesFocoCache.salvar(chaveProx, enriqProx)
+        detalhesEmTela[chaveProx] = enriqProx
+        aquecerLogo(dProx?.logo ?: prox.logo)
       }
     }
   }
 
   // Dispara pre-carregamento da proxima pagina antes de chegar no fim da fileira
-  // e aquece as imagens vizinhas na fileira em foco com o mesmo tamanho de cache do CartaoVagaFoco.
+  // e aquece apenas os vizinhos imediatos para economizar CPU/RAM na TV Box.
   LaunchedEffect(chaveLinha, indiceAtivo, itens.size, linhaFocada) {
     val restantes = itens.size - 1 - indiceAtivo
     if (restantes <= 10) {
@@ -360,7 +357,7 @@ fun CarrosselFocoFixo(
     }
     if (!linhaFocada) return@LaunchedEffect
     val loader = ctx.imageLoader
-    val fimPreCartaz = (indiceAtivo + 3).coerceAtMost(itens.lastIndex)
+    val fimPreCartaz = (indiceAtivo + 2).coerceAtMost(itens.lastIndex)
     for (i in indiceAtivo..fimPreCartaz) {
       val it = itens[i]
       it.cartaz?.let { url ->
@@ -372,7 +369,7 @@ fun CarrosselFocoFixo(
             .build()
         )
       }
-      if (i <= indiceAtivo + 2) {
+      if (i == indiceAtivo + 1) {
         (it.fundo ?: it.cartaz)?.let { url ->
           loader.enqueue(
             ImageRequest.Builder(ctx)
@@ -932,15 +929,6 @@ private fun CartaoVagaFoco(
   ) {
     val ctx = LocalContext.current
     val fundoUrl = item.fundo ?: item.cartaz
-    val pedidoCartazFundo = remember(item.cartaz) {
-      item.cartaz?.let {
-        ImageRequest.Builder(ctx)
-          .data(it)
-          .size(260, 390)
-          .precision(Precision.INEXACT)
-          .build()
-      }
-    }
     val pedidoFundo = remember(fundoUrl) {
       fundoUrl?.let {
         ImageRequest.Builder(ctx)
@@ -949,15 +937,6 @@ private fun CartaoVagaFoco(
           .precision(Precision.INEXACT)
           .build()
       }
-    }
-    if (item.fundo != null && pedidoCartazFundo != null) {
-      // Exibe imediatamente o cartaz ja em RAM como fundo provisorio para nunca mostrar caixa cinza vazia.
-      AsyncImage(
-        model = pedidoCartazFundo,
-        contentDescription = null,
-        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.6f },
-        contentScale = ContentScale.Crop
-      )
     }
     AsyncImage(
       model = pedidoFundo,

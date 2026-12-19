@@ -141,8 +141,10 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.filmemeu.app.MainActivity
 import com.filmemeu.app.data.AnuncioSistema
 import com.filmemeu.app.data.ClassificacaoIndicativa
+import com.filmemeu.app.data.Conta
 import com.filmemeu.app.data.EstiloLegenda
 import com.filmemeu.app.data.Fonte
 import com.filmemeu.app.data.Fontes
@@ -150,10 +152,12 @@ import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.Iptv
 import com.filmemeu.app.data.LegendaOpcao
 import com.filmemeu.app.data.Legendas
+import com.filmemeu.app.data.LicencaAcesso
 import com.filmemeu.app.data.Marca
 import com.filmemeu.app.data.PainelAdmin
 import com.filmemeu.app.data.PreferenciasLegenda
 import com.filmemeu.app.data.Progresso
+import com.filmemeu.app.data.ResultadoTelaPlayer
 import com.filmemeu.app.data.StreamCanalTv
 import com.filmemeu.app.data.TamanhoLegenda
 import com.filmemeu.app.data.Tipo
@@ -161,14 +165,18 @@ import com.filmemeu.app.data.Tmdb
 import com.filmemeu.app.net.Http
 import com.filmemeu.app.ui.Cor
 import com.filmemeu.app.ui.LogoDoTitulo
+import com.filmemeu.app.ui.ModalLimiteTelasPlayer
 import com.filmemeu.app.ui.Rodinha
 import com.filmemeu.app.ui.Vao
 import com.filmemeu.app.ui.rememberEhTv
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -183,7 +191,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Opcao de audio disponivel no player (via servidor/idioma alternativo ou faixa embutida). */
-private data class OpcaoAudioPlayer(
+internal data class OpcaoAudioPlayer(
   val chave: String,
   val rotulo: String,
   val idiomaNormalizado: String,
@@ -208,6 +216,201 @@ private fun normalizarCodigoIdioma(raw: String?): String {
 
 private fun idiomasEquivalentes(a: String?, b: String?): Boolean =
   normalizarCodigoIdioma(a) == normalizarCodigoIdioma(b)
+
+internal fun ehAudioInglesOuOriginal(idioma: String?): Boolean {
+  val n = normalizarCodigoIdioma(idioma)
+  return n == "en-us" || n == "orig" || n.startsWith("en")
+}
+
+internal fun fonteSuportaPortugues(fonte: Fonte): Boolean =
+  normalizarCodigoIdioma(fonte.idioma).startsWith("pt") ||
+    fonte.idiomasEmbutidos.any { normalizarCodigoIdioma(it).startsWith("pt") }
+
+internal fun escolherIndiceAudioEmbutidoAutomatico(
+  idiomasDisponiveis: List<String>,
+  selecionadoAtual: String?,
+  idiomaAtual: String
+): Int? {
+  if (idiomasDisponiveis.size <= 1 || selecionadoAtual == null) return null
+  val selNorm = normalizarCodigoIdioma(selecionadoAtual)
+  val querPt = normalizarCodigoIdioma(idiomaAtual).startsWith("pt")
+  if (querPt && !selNorm.startsWith("pt")) {
+    val idxPt = idiomasDisponiveis.indexOfFirst { normalizarCodigoIdioma(it).startsWith("pt") }
+    if (idxPt >= 0) return idxPt
+  }
+  val querEn = ehAudioInglesOuOriginal(idiomaAtual)
+  if (querEn && !selNorm.startsWith("en")) {
+    val idxEn = idiomasDisponiveis.indexOfFirst { normalizarCodigoIdioma(it).startsWith("en") }
+    if (idxEn >= 0) return idxEn
+  }
+  return null
+}
+
+internal fun filtrarServidoresParaMenu(
+  fontes: List<Fonte>,
+  idiomaAtual: String
+): List<Fonte> {
+  val distintas = fontes.distinctBy { it.url }
+  val querPortugues = normalizarCodigoIdioma(idiomaAtual).startsWith("pt")
+  if (!querPortugues) return distintas
+  val somentePt = distintas.filter { fonteSuportaPortugues(it) }
+  return if (somentePt.isNotEmpty()) somentePt else distintas
+}
+
+internal fun montarOpcoesAudioPlayer(
+  fontesDisponiveis: List<Fonte>,
+  faixasAudioEmbutidas: List<OpcaoAudioPlayer>,
+  idiomaAtual: String
+): List<OpcaoAudioPlayer> {
+  val mapa = LinkedHashMap<String, OpcaoAudioPlayer>()
+  val incluirEmbutidas = faixasAudioEmbutidas.size > 1
+  if (incluirEmbutidas) {
+    for (op in faixasAudioEmbutidas) {
+      val norm = normalizarCodigoIdioma(op.idiomaNormalizado)
+      if (!mapa.containsKey(norm)) {
+        mapa[norm] = op.copy(idiomaNormalizado = norm)
+      }
+    }
+  }
+  for (f in fontesDisponiveis) {
+    if (f.idiomasEmbutidos.size > 1) {
+      for (embLang in f.idiomasEmbutidos) {
+        val norm = normalizarCodigoIdioma(embLang)
+        if (!mapa.containsKey(norm)) {
+          mapa[norm] = OpcaoAudioPlayer(
+            chave = "srv_$norm",
+            rotulo = Fonte.rotuloDeIdioma(norm),
+            idiomaNormalizado = norm,
+            fonte = f,
+            idiomaAlvoEmbutido = norm
+          )
+        }
+      }
+    } else {
+      val norm = normalizarCodigoIdioma(f.idioma)
+      if (!mapa.containsKey(norm)) {
+        mapa[norm] = OpcaoAudioPlayer(
+          chave = "srv_$norm",
+          rotulo = Fonte.rotuloDeIdioma(norm),
+          idiomaNormalizado = norm,
+          fonte = f,
+          idiomaAlvoEmbutido = null
+        )
+      }
+    }
+  }
+  if (mapa.isEmpty()) {
+    val norm = normalizarCodigoIdioma(idiomaAtual)
+    mapa[norm] = OpcaoAudioPlayer(
+      chave = "srv_$norm",
+      rotulo = Fonte.rotuloDeIdioma(norm),
+      idiomaNormalizado = norm
+    )
+  }
+  return mapa.values.sortedBy { op ->
+    val n = normalizarCodigoIdioma(op.idiomaNormalizado)
+    when {
+      n.startsWith("pt") -> 0
+      n.startsWith("en") -> 1
+      n == "orig" -> 2
+      else -> 3
+    }
+  }
+}
+
+internal fun prioridadeServidorFailover(nome: String?, ehHls: Boolean): Int = when {
+  nome.equals("OK.ru", ignoreCase = true) -> 0
+  nome.equals("WatchPlay", ignoreCase = true) -> 1
+  nome.equals("VIP Player", ignoreCase = true) -> 2
+  nome.equals("Blogger", ignoreCase = true) -> 2
+  nome.equals("MegaEmbed", ignoreCase = true) -> 3
+  nome.equals("Vidy", ignoreCase = true) -> 6
+  ehHls -> 4
+  else -> 5
+}
+
+internal fun ordenarCandidatosFailover(
+  fontes: List<Fonte>,
+  idiomaAtual: String,
+  nomeServidorAtual: String
+): List<Fonte> {
+  val inglesAtual = ehAudioInglesOuOriginal(idiomaAtual)
+  return fontes.sortedWith(
+    compareBy<Fonte>(
+      {
+        when {
+          idiomasEquivalentes(it.idioma, idiomaAtual) -> 0
+          inglesAtual && ehAudioInglesOuOriginal(it.idioma) -> 0
+          else -> 1
+        }
+      },
+      {
+        if (nomeServidorAtual.isNotBlank() &&
+          it.nome?.equals(nomeServidorAtual, ignoreCase = true) == true
+        ) 1 else 0
+      },
+      { prioridadeServidorFailover(it.nome, it.ehHls) }
+    )
+  )
+}
+
+internal const val LIMITE_PAUSA_INATIVA_MS = 5L * 60L * 1000L
+internal const val INTERVALO_SALVAR_LOCAL_MS = 10_000L
+internal const val INTERVALO_SALVAR_NUVEM_MS = 600_000L // 10 minutos
+internal const val DEBOUNCE_SEEK_NUVEM_MS = 1_200L
+internal const val LIMIAR_DEDUP_POSICAO_NUVEM_MS = 3_000L
+
+internal fun deveEnviarCheckpointPeriodicoNuvem(
+  ultimoEnvioNuvemElapsedMs: Long,
+  agoraElapsedMs: Long,
+  terminouAgora: Boolean,
+  jaEnviouTerminouNuvem: Boolean,
+  intervaloNuvemMs: Long = INTERVALO_SALVAR_NUVEM_MS
+): Boolean {
+  if (terminouAgora && !jaEnviouTerminouNuvem) return true
+  if (agoraElapsedMs < ultimoEnvioNuvemElapsedMs) return true
+  return (agoraElapsedMs - ultimoEnvioNuvemElapsedMs) >= intervaloNuvemMs
+}
+
+internal fun deveDescartarEnvioNuvemDuplicado(
+  posicaoAtualMs: Long,
+  ultimaPosicaoEnviadaMs: Long,
+  temporadaAtual: Int,
+  episodioAtual: Int,
+  ultimoEpEnviado: Pair<Int, Int>?,
+  terminouAtual: Boolean,
+  ultimoTerminouEnviado: Boolean,
+  serieFinalizadaAtual: Boolean,
+  ultimaSerieFinalizadaEnviada: Boolean,
+  limiarPosicaoMs: Long = LIMIAR_DEDUP_POSICAO_NUVEM_MS
+): Boolean {
+  if (ultimaPosicaoEnviadaMs < 0L) return false
+  if (ultimoEpEnviado != (temporadaAtual to episodioAtual)) return false
+  if (terminouAtual != ultimoTerminouEnviado) return false
+  if (serieFinalizadaAtual && !ultimaSerieFinalizadaEnviada) return false
+  return kotlin.math.abs(posicaoAtualMs - ultimaPosicaoEnviadaMs) < limiarPosicaoMs
+}
+
+internal fun deveContarPausaInativa(
+  abertura: Boolean,
+  videoPronto: Boolean,
+  seekInicialPendente: Boolean,
+  emAnuncioVideo: Boolean,
+  trocandoServidor: Boolean,
+  comFalha: Boolean,
+  estaTocando: Boolean,
+  playWhenReady: Boolean,
+  modoAvancoTvAtivo: Boolean
+): Boolean =
+  !abertura &&
+    videoPronto &&
+    !seekInicialPendente &&
+    !emAnuncioVideo &&
+    !trocandoServidor &&
+    !comFalha &&
+    !estaTocando &&
+    !playWhenReady &&
+    !modoAvancoTvAtivo
 
 /**
  * Player fullscreen do MovFlix com:
@@ -379,8 +582,17 @@ class PlayerActivity : ComponentActivity() {
         canalIndice = canalIndice,
         aoRegistrarInterceptorDpad = { interceptor ->
           aoReceberDpadNaJanela = interceptor
-        }
-      ) { finish() }
+        },
+        aoSairParaInicio = {
+          val inicioIntent = Intent(this@PlayerActivity, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MainActivity.EXTRA_IR_PARA_INICIO, true)
+          }
+          startActivity(inicioIntent)
+          finish()
+        },
+        aoSair = { finish() }
+      )
     }
   }
 
@@ -478,6 +690,7 @@ private fun Palco(
   alternativasTv: List<StreamCanalTv> = emptyList(),
   canalIndice: Int = 0,
   aoRegistrarInterceptorDpad: ((() -> Boolean)?) -> Unit = {},
+  aoSairParaInicio: () -> Unit = {},
   aoSair: () -> Unit
 ) {
   val ctx = LocalContext.current
@@ -495,8 +708,6 @@ private fun Palco(
   val focoCanalAnterior = remember { FocusRequester() }
   val focoProximoCanal = remember { FocusRequester() }
   val focoTrilho = remember { FocusRequester() }
-  val focoBtnAudio1 = remember { FocusRequester() }
-  val focoBtnAudio2 = remember { FocusRequester() }
   val focoBtnOutro = remember { FocusRequester() }
   val focoBtnEstilo = remember { FocusRequester() }
   val focoTentarNovamente = remember { FocusRequester() }
@@ -549,6 +760,7 @@ private fun Palco(
   var jaSaiuPorFalha by remember { mutableStateOf(false) }
   val refererRef = remember { AtomicReference(referer) }
   val userAgentRef = remember { AtomicReference(userAgent) }
+  val cookieRef = remember { AtomicReference<String?>(null) }
 
   val fontesTvIniciais = remember(aoVivo, url, alternativasTv) {
     if (!aoVivo) {
@@ -599,16 +811,27 @@ private fun Palco(
     )
   }
   var carregandoLegendas by remember { mutableStateOf(false) }
+  var progressoTraducaoLegenda by remember { mutableStateOf<Int?>(null) }
+  var idiomaTraduzindo by remember { mutableStateOf<String?>(null) }
 
   // Overlays Netflix: "Outro..." (Audio e Legendas) e "Engrenagem" (Tamanho e Estilo)
   var painelAudioLegendasAberto by remember { mutableStateOf(false) }
   var painelEstiloLegendaAberto by remember { mutableStateOf(false) }
   var ultimoPainelOverlay by remember { mutableStateOf<FocusRequester?>(null) }
 
-  // Estado protegido do ponto de retomada
+  // Estado protegido do ponto de retomada e controle de envio para a nuvem
   var alvoRetomada by remember { mutableStateOf(if (iniciarDoInicio) 0L else posicao.coerceAtLeast(0L)) }
   var seekInicialPendente by remember { mutableStateOf(!iniciarDoInicio && posicao > 0L) }
   var jaComecouReproduzir by remember { mutableStateOf(false) }
+  var ultimoEnvioNuvemElapsedMs by remember(id, tipo, temporada, episodio) {
+    mutableLongStateOf(android.os.SystemClock.elapsedRealtime())
+  }
+  var ultimaPosEnviadaNuvemMs by remember(id, tipo, temporada, episodio) { mutableLongStateOf(-1L) }
+  var ultimoEpEnviadoNuvem by remember(id, tipo) { mutableStateOf<Pair<Int, Int>?>(null) }
+  var ultimoTerminouEnviadoNuvem by remember(id, tipo, temporada, episodio) { mutableStateOf(false) }
+  var ultimaSerieFinalizadaEnviadaNuvem by remember(id, tipo, temporada, episodio) { mutableStateOf(false) }
+  var seekNuvemPendenteTick by remember(id, tipo, temporada, episodio) { mutableIntStateOf(0) }
+  var seekNuvemPendentePosMs by remember(id, tipo, temporada, episodio) { mutableLongStateOf(0L) }
 
   var tocando by remember { mutableStateOf(true) }
   var onde by remember { mutableStateOf(if (iniciarDoInicio) 0L else posicao.coerceAtLeast(0L)) }
@@ -637,6 +860,8 @@ private fun Palco(
   var nomeEpisodio by remember { mutableStateOf<String?>(null) }
   var totalEpisodios by remember { mutableIntStateOf(0) }
   var temProximaTemporada by remember { mutableStateOf(false) }
+  var temporadasCarregadas by remember(id, tipo, temporada, episodio) { mutableStateOf(false) }
+  var proximaTemporadaNumero by remember(id, tipo, temporada, episodio) { mutableIntStateOf(temporada + 1) }
   var mostrarClassificacao by remember { mutableStateOf(false) }
   var jaExibiuClassificacao by remember { mutableStateOf(false) }
 
@@ -690,8 +915,16 @@ private fun Palco(
   val emAnuncioPauseTv = anuncioPauseTvAtivo != null
   val emOverlayAnuncio = emAnuncioVideo || emAnuncioPauseTv
 
+  var telaVerificada by remember { mutableStateOf(Conta.ehAdmin) }
+  var limiteTelasBloqueio by remember { mutableStateOf<ResultadoTelaPlayer.LimiteAtingido?>(null) }
+
   DisposableEffect(Unit) {
-    onDispose { extratorMiniaturas.limpar() }
+    onDispose {
+      extratorMiniaturas.limpar()
+      if (!Conta.ehAdmin) {
+        CoroutineScope(NonCancellable).launch { LicencaAcesso.liberarTelaPlayer(ctx) }
+      }
+    }
   }
   LaunchedEffect(urlAtual) {
     extratorMiniaturas.limpar()
@@ -709,7 +942,7 @@ private fun Palco(
 
   val player = remember {
     val fabricaHttp = OkHttpDataSource.Factory(Http.clienteVideo) {
-      Http.cabecalhosVideo(refererRef.get(), userAgentRef.get())
+      Http.cabecalhosVideo(refererRef.get(), userAgentRef.get(), cookieRef.get())
     }
     // DefaultDataSource permite streams HTTP/HTTPS e arquivos locais file:// (.srt) de legendas.
     val fabricaDados = DefaultDataSource.Factory(ctx, fabricaHttp)
@@ -787,7 +1020,9 @@ private fun Palco(
       val label = f.label.orEmpty()
       val lang = f.language.orEmpty()
       when {
-        op != null -> idFaixa == "sub_${op.id}" || (label == op.rotulo && lang == op.iso2)
+        op != null -> idFaixa == "sub_${op.id}" ||
+          idFaixa.endsWith(":sub_${op.id}") ||
+          (label == op.rotulo && lang == op.iso2)
         else -> idFaixa == ativaId || label == ativaId || lang == ativaId
       }
     }
@@ -838,7 +1073,13 @@ private fun Palco(
 
   fun atualizarMediaComLegendaLocal(novaLegendaId: String?) {
     legendaAtivaId = novaLegendaId
-    prefsLegenda = prefsLegenda.copy(idiomaPreferido = novaLegendaId ?: "off")
+    val op = legendasDisponiveis.firstOrNull { it.id == novaLegendaId || it.lang == novaLegendaId }
+    val prefParaSalvar = when {
+      novaLegendaId == null -> "off"
+      op != null -> op.lang
+      else -> novaLegendaId
+    }
+    prefsLegenda = prefsLegenda.copy(idiomaPreferido = prefParaSalvar)
     Legendas.salvarPreferencias(ctx, prefsLegenda)
 
     if (novaLegendaId == null) {
@@ -846,12 +1087,12 @@ private fun Palco(
       return
     }
 
-    val op = legendasDisponiveis.firstOrNull { it.id == novaLegendaId || it.lang == novaLegendaId }
     val jaTemNoPlayer = player.currentTracks.groups.any { grp ->
       if (grp.type != C.TRACK_TYPE_TEXT) return@any false
       val f = grp.getTrackFormat(0)
       if (op != null) {
-        f.id == "sub_${op.id}" || (f.label == op.rotulo && f.language == op.iso2)
+        f.id == "sub_${op.id}" || f.id.orEmpty().endsWith(":sub_${op.id}") ||
+          (f.label == op.rotulo && f.language == op.iso2)
       } else {
         f.id == novaLegendaId || f.label == novaLegendaId || f.language == novaLegendaId
       }
@@ -862,8 +1103,16 @@ private fun Palco(
     } else if (op != null && urlAtual.isNotBlank()) {
       escopo.launch {
         carregandoLegendas = true
-        val arq = op.arquivoLocal ?: Legendas.baixarSrt(ctx, op)
+        if (op.traduzidaDe != null) {
+          idiomaTraduzindo = op.rotulo
+          progressoTraducaoLegenda = 0
+        }
+        val arq = op.arquivoLocal ?: Legendas.baixarSrt(ctx, op) { pct ->
+          progressoTraducaoLegenda = pct
+        }
         carregandoLegendas = false
+        progressoTraducaoLegenda = null
+        idiomaTraduzindo = null
         if (arq != null) {
           legendasDisponiveis = legendasDisponiveis.map {
             if (it.id == op.id) it.copy(arquivoLocal = arq) else it
@@ -875,6 +1124,12 @@ private fun Palco(
           }
           val estavaTocando = player.playWhenReady
           prepararNoPlayer(urlAtual, ehHlsAtual, posAtual, forcarPlayWhenReady = estavaTocando)
+        } else {
+          android.widget.Toast.makeText(
+            ctx,
+            "Não foi possível carregar esta legenda agora.",
+            android.widget.Toast.LENGTH_SHORT
+          ).show()
         }
       }
     } else {
@@ -883,29 +1138,60 @@ private fun Palco(
   }
 
   fun selecionarServidor(nova: Fonte) {
-    if (nova.url == urlAtual) return
+    val emPortuguesAgora = !aoVivo && normalizarCodigoIdioma(idiomaAtual).startsWith("pt")
+    val alvo = if (emPortuguesAgora && !fonteSuportaPortugues(nova)) {
+      val mesmoServidorPt = fontesDisponiveis.firstOrNull {
+        !nova.nome.isNullOrBlank() &&
+          it.nome.equals(nova.nome, ignoreCase = true) &&
+          fonteSuportaPortugues(it)
+      }
+      if (mesmoServidorPt != null) {
+        mesmoServidorPt
+      } else if (fontesDisponiveis.any { fonteSuportaPortugues(it) }) {
+        android.widget.Toast.makeText(
+          ctx,
+          "Áudio em português mantido. Use Áudio se quiser trocar para inglês.",
+          android.widget.Toast.LENGTH_SHORT
+        ).show()
+        return
+      } else {
+        nova
+      }
+    } else {
+      nova
+    }
+    if (alvo.url == urlAtual) return
     val posAtual = if (videoPronto && !seekInicialPendente) {
       player.currentPosition.coerceAtLeast(0L)
     } else {
       alvoRetomada
     }
     val estavaTocando = player.playWhenReady
-    urlsComFalha.remove(nova.url)
-    urlOriginalServidorAtual = nova.url
-    nomeServidorAtual = nova.nome.orEmpty()
+    urlsComFalha.remove(alvo.url)
+    urlOriginalServidorAtual = alvo.url
+    nomeServidorAtual = alvo.nome.orEmpty()
     trocasServidorAutomaticas = 0
     rebuffersRecentes.clear()
-    idiomaDesejadoAoCarregar = normalizarCodigoIdioma(nova.idioma)
-    urlAtual = nova.url
-    refererAtual = nova.referer
-    refererRef.set(nova.referer)
-    if (aoVivo) {
-      userAgentRef.set(userAgentsPorUrl[nova.url] ?: userAgent)
+    val idiomaAlvo = if (emPortuguesAgora && fonteSuportaPortugues(alvo)) {
+      "pt-br"
+    } else {
+      normalizarCodigoIdioma(alvo.idioma)
     }
-    idiomaAtual = normalizarCodigoIdioma(nova.idioma)
-    if (id > 0) Guardados.guardarFonte(ctx, nova)
+    idiomaDesejadoAoCarregar = idiomaAlvo
+    urlAtual = alvo.url
+    refererAtual = alvo.referer
+    refererRef.set(alvo.referer)
+    if (aoVivo) {
+      userAgentRef.set(userAgentsPorUrl[alvo.url] ?: userAgent)
+      cookieRef.set(null)
+    } else {
+      userAgentRef.set(alvo.userAgent)
+      cookieRef.set(alvo.cookie)
+    }
+    idiomaAtual = idiomaAlvo
+    if (id > 0) Guardados.guardarFonte(ctx, alvo)
     carregando = true
-    prepararNoPlayer(nova.url, nova.ehHls, posAtual, forcarPlayWhenReady = estavaTocando)
+    prepararNoPlayer(alvo.url, alvo.ehHls, posAtual, forcarPlayWhenReady = estavaTocando)
   }
 
   fun selecionarAudio(opcao: OpcaoAudioPlayer) {
@@ -925,23 +1211,57 @@ private fun Palco(
       }
       val estavaTocando = player.playWhenReady
       val nova = opcao.fonte
+      urlsComFalha.remove(nova.url)
+      urlOriginalServidorAtual = nova.url
+      nomeServidorAtual = nova.nome.orEmpty()
+      trocasServidorAutomaticas = 0
+      rebuffersRecentes.clear()
       idiomaDesejadoAoCarregar = idiomaAlvo
       urlAtual = nova.url
       refererAtual = nova.referer
       refererRef.set(nova.referer)
+      userAgentRef.set(nova.userAgent)
+      cookieRef.set(nova.cookie)
       idiomaAtual = normalizarCodigoIdioma(idiomaAlvo)
       if (id > 0) Guardados.guardarFonte(ctx, nova)
       carregando = true
       prepararNoPlayer(nova.url, nova.ehHls, posAtual, forcarPlayWhenReady = estavaTocando)
+    } else if (opcao.idiomaAlvoEmbutido != null) {
+      val alvoNorm = normalizarCodigoIdioma(opcao.idiomaAlvoEmbutido)
+      val grpMatch = player.currentTracks.groups.firstOrNull { grp ->
+        if (grp.type != C.TRACK_TYPE_AUDIO || grp.length == 0) return@firstOrNull false
+        val fmt = grp.getTrackFormat(0)
+        val lang = normalizarCodigoIdioma(fmt.language.orEmpty().ifBlank { fmt.label })
+        idiomasEquivalentes(lang, alvoNorm)
+      }
+      if (grpMatch != null) {
+        idiomaDesejadoAoCarregar = null
+        selecaoDeFaixas.parameters = selecaoDeFaixas.buildUponParameters()
+          .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+          .setOverrideForType(TrackSelectionOverride(grpMatch.mediaTrackGroup, 0))
+          .build()
+      } else {
+        idiomaDesejadoAoCarregar = alvoNorm
+      }
+      idiomaAtual = alvoNorm
     }
   }
 
-  fun salvarProgressoAtual(posicaoForcada: Long? = null) {
+  fun salvarProgressoAtual(
+    posicaoForcada: Long? = null,
+    sincronizarNuvem: Boolean = true
+  ) {
     if (posicaoForcada == null && (!jaComecouReproduzir || seekInicialPendente)) return
     val p = (posicaoForcada ?: player.currentPosition).coerceAtLeast(0L)
     val d = player.duration.takeIf { it > 0L } ?: quanto
     if (d <= 0L || id <= 0 || p < 1_000L) return
     val terminou = (p.toFloat() / d.toFloat()) >= 0.90f
+    val ehFinalDaSerie = tipo.ehSerie &&
+      temporadasCarregadas &&
+      totalEpisodios > 0 &&
+      episodio >= totalEpisodios &&
+      !temProximaTemporada
+    val serieFinalizada = terminou && ehFinalDaSerie
     val marca = Marca(
       tipo = tipo,
       id = id,
@@ -955,18 +1275,35 @@ private fun Palco(
       fundo = fundo,
       terminou = terminou
     )
-    Guardados.marcar(ctx, marca)
-    val appCtx = ctx.applicationContext
-    escopo.launch(Dispatchers.IO) {
-      try {
-        Progresso.guardar(appCtx, marca, terminou = terminou)
-      } catch (_: Exception) {
-      }
-    }
+    Guardados.marcar(ctx, marca, serieFinalizada = serieFinalizada)
+    if (!sincronizarNuvem) return
+
+    val descartarDuplicado = deveDescartarEnvioNuvemDuplicado(
+      posicaoAtualMs = p,
+      ultimaPosicaoEnviadaMs = ultimaPosEnviadaNuvemMs,
+      temporadaAtual = temporada,
+      episodioAtual = episodio,
+      ultimoEpEnviado = ultimoEpEnviadoNuvem,
+      terminouAtual = terminou,
+      ultimoTerminouEnviado = ultimoTerminouEnviadoNuvem,
+      serieFinalizadaAtual = serieFinalizada,
+      ultimaSerieFinalizadaEnviada = ultimaSerieFinalizadaEnviadaNuvem
+    )
+    if (descartarDuplicado) return
+
+    ultimoEnvioNuvemElapsedMs = android.os.SystemClock.elapsedRealtime()
+    ultimaPosEnviadaNuvemMs = p
+    ultimoEpEnviadoNuvem = temporada to episodio
+    ultimoTerminouEnviadoNuvem = terminou
+    if (serieFinalizada) ultimaSerieFinalizadaEnviadaNuvem = true
+    Progresso.guardarEmSegundoPlano(ctx, marca, terminou = terminou)
   }
 
   fun fecharComSeguranca() {
     salvarProgressoAtual()
+    if (!Conta.ehAdmin) {
+      CoroutineScope(NonCancellable).launch { LicencaAcesso.liberarTelaPlayer(ctx) }
+    }
     aoSair()
   }
 
@@ -1037,41 +1374,72 @@ private fun Palco(
           launch {
             val eps = runCatching { Tmdb.episodios(id, temporada) }.getOrNull().orEmpty()
             nomeEpisodio = eps.firstOrNull { it.numero == episodio }?.nome
-            totalEpisodios = maxOf(eps.maxOfOrNull { it.numero } ?: 0, eps.size)
+            val qtdEps = maxOf(eps.maxOfOrNull { it.numero } ?: 0, eps.size)
+            if (qtdEps > totalEpisodios) totalEpisodios = qtdEps
           }
           launch {
             val temps = runCatching { Tmdb.temporadas(id) }.getOrNull().orEmpty()
-            temProximaTemporada = temps.any { it.numero == temporada + 1 }
+            val proxTemp = temps.filter { it.numero > temporada }.minByOrNull { it.numero }
+            temProximaTemporada = proxTemp != null
+            if (proxTemp != null) proximaTemporadaNumero = proxTemp.numero
+            val qtdTemp = temps.firstOrNull { it.numero == temporada }?.episodios ?: 0
+            if (qtdTemp > totalEpisodios) totalEpisodios = qtdTemp
+            if (temps.isNotEmpty()) {
+              temporadasCarregadas = true
+              if (jaComecouReproduzir && !seekInicialPendente && totalEpisodios > 0 &&
+                episodio >= totalEpisodios && !temProximaTemporada
+              ) {
+                val durAtual = player.duration.takeIf { it > 0L } ?: quanto
+                val posAtual = player.currentPosition.coerceAtLeast(0L)
+                if (durAtual > 0L && (posAtual.toFloat() / durAtual.toFloat()) >= 0.90f) {
+                  salvarProgressoAtual(posAtual)
+                }
+              }
+            }
           }
         }
         launch {
           val todas = runCatching {
-            Fontes.procurarTodas(tipo, id, temporada, episodio)
+            Fontes.procurarTodas(tipo, id, temporada, episodio) { parciais ->
+              withContext(Dispatchers.Main.immediate) {
+                val mescladas = Fontes.ordenarFontesPrioridade(
+                  (fontesDisponiveis + parciais).distinctBy { it.url }
+                )
+                fontesDisponiveis = mescladas
+              }
+            }
           }.getOrDefault(emptyList())
           if (todas.isNotEmpty()) {
-            fontesDisponiveis = todas
-            todas.firstOrNull {
+            val mescladas = Fontes.ordenarFontesPrioridade(
+              (fontesDisponiveis + todas).distinctBy { it.url }
+            )
+            fontesDisponiveis = mescladas
+            mescladas.firstOrNull {
               it.url == urlAtual || it.url == urlOriginalServidorAtual
             }?.let { ativa ->
-              idiomaAtual = ativa.idioma
+              if (faixasAudioEmbutidas.size <= 1) {
+                idiomaAtual = ativa.idioma
+              }
               if (nomeServidorAtual.isBlank()) nomeServidorAtual = ativa.nome.orEmpty()
             }
           }
         }
         launch {
           val imdb = Tmdb.imdbId(tipo, id) ?: return@launch
-          val ops = Legendas.buscar(imdb, tipo, temporada, episodio)
-          if (ops.isEmpty()) return@launch
+          val opsBrutas = Legendas.buscar(imdb, tipo, temporada, episodio)
+          if (opsBrutas.isEmpty()) return@launch
+          val ops = Legendas.comOpcaoTraduzidaAutomatica(opsBrutas)
 
-          // Pre-baixa PT-BR, Ingles e Espanhol para troca instantanea durante o video.
+          // Pre-baixa PT-BR, Ingles e Espanhol diretos para troca e traducao instantaneas.
           val prioritarias = ArrayList<LegendaOpcao>()
-          ops.firstOrNull { it.lang == "pob" }?.let(prioritarias::add)
-          ops.firstOrNull { it.lang == "por" }?.let(prioritarias::add)
-          ops.firstOrNull { it.lang == "eng" }?.let(prioritarias::add)
-          ops.firstOrNull { it.lang == "spa" }?.let(prioritarias::add)
+          ops.firstOrNull { it.lang == "pob" && it.traduzidaDe == null }?.let(prioritarias::add)
+          ops.firstOrNull { it.lang == "por" && it.traduzidaDe == null }?.let(prioritarias::add)
+          ops.firstOrNull { it.lang == "eng" && it.traduzidaDe == null }?.let(prioritarias::add)
+          ops.firstOrNull { it.lang == "spa" && it.traduzidaDe == null }?.let(prioritarias::add)
           val prefLang = prefsLegenda.idiomaPreferido?.takeUnless { it == "off" }
           if (prefLang != null && prioritarias.none { it.id == prefLang || it.lang == prefLang }) {
-            ops.firstOrNull { it.id == prefLang || it.lang == prefLang }?.let(prioritarias::add)
+            ops.firstOrNull { (it.id == prefLang || it.lang == prefLang) && it.traduzidaDe == null }
+              ?.let(prioritarias::add)
           }
 
           val baixadas = prioritarias.distinctBy { it.id }.map { op ->
@@ -1087,35 +1455,59 @@ private fun Palco(
           }
           legendasDisponiveis = prontas
 
-          // Reaplica apenas se o usuario ja havia escolhido uma legenda antes.
+          // Reaplica apenas se o usuario ja havia escolhido uma legenda antes (priorizando PT nativo).
           val alvoPref = when {
             prefsLegenda.idiomaPreferido == "off" -> null
             prefsLegenda.idiomaPreferido != null ->
               prontas.firstOrNull {
-                it.id == prefsLegenda.idiomaPreferido || it.lang == prefsLegenda.idiomaPreferido
+                it.id == prefsLegenda.idiomaPreferido ||
+                  it.lang == prefsLegenda.idiomaPreferido ||
+                  (prefsLegenda.idiomaPreferido?.startsWith(Legendas.PREFIXO_TRADUZIDA) == true && it.iso2 == "pt")
               }?.id
             else -> null
           }
 
           if (alvoPref != null) {
             legendaAtivaId = alvoPref
-            if (urlAtual.isNotBlank() && !jaSaiuPorFalha) {
+            val opAlvo = prontas.firstOrNull { it.id == alvoPref }
+            if (urlAtual.isNotBlank() && !jaSaiuPorFalha && telaVerificada && limiteTelasBloqueio == null) {
               val jaNoPlayer = player.currentTracks.groups.any { grp ->
-                grp.type == C.TRACK_TYPE_TEXT &&
-                  grp.getTrackFormat(0).id == "sub_$alvoPref"
+                grp.type == C.TRACK_TYPE_TEXT && (
+                  grp.getTrackFormat(0).id == "sub_$alvoPref" ||
+                    grp.getTrackFormat(0).id.orEmpty().endsWith(":sub_$alvoPref")
+                  )
               }
               if (!jaNoPlayer) {
-                val posAtual = if (videoPronto && !seekInicialPendente) {
-                  player.currentPosition.coerceAtLeast(0L)
+                if (opAlvo != null && opAlvo.arquivoLocal == null) {
+                  atualizarMediaComLegendaLocal(alvoPref)
                 } else {
-                  alvoRetomada
+                  val posAtual = if (videoPronto && !seekInicialPendente) {
+                    player.currentPosition.coerceAtLeast(0L)
+                  } else {
+                    alvoRetomada
+                  }
+                  prepararNoPlayer(
+                    urlAtual,
+                    ehHlsAtual,
+                    posAtual,
+                    forcarPlayWhenReady = player.playWhenReady
+                  )
                 }
-                prepararNoPlayer(
-                  urlAtual,
-                  ehHlsAtual,
-                  posAtual,
-                  forcarPlayWhenReady = player.playWhenReady
-                )
+              }
+            }
+          }
+
+          // Se nao havia legenda nativa em Portugues, prepara apenas a traducao PT-BR em segundo plano.
+          val tradAuto = prontas.firstOrNull {
+            it.traduzidaDe != null && it.lang == "pob" && it.arquivoLocal == null
+          }
+          if (tradAuto != null && tradAuto.id != alvoPref) {
+            launch {
+              val arqTrad = Legendas.baixarSrt(ctx, tradAuto)
+              if (arqTrad != null) {
+                legendasDisponiveis = legendasDisponiveis.map {
+                  if (it.id == tradAuto.id) it.copy(arquivoLocal = arqTrad) else it
+                }
               }
             }
           }
@@ -1134,7 +1526,72 @@ private fun Palco(
     }
   }
 
-  LaunchedEffect(tentativa) {
+  val statusPlayer by remember(ctx) {
+    LicencaAcesso.observarStatusAcesso(ctx)
+  }.collectAsStateWithLifecycle(
+    initialValue = com.filmemeu.app.data.StatusAcessoUsuario(ehAdmin = Conta.ehAdmin, carregado = false)
+  )
+  val configPlayer by remember(ctx) {
+    PainelAdmin.observarSistemaConfig(ctx)
+  }.collectAsStateWithLifecycle(initialValue = com.filmemeu.app.data.SistemaConfig())
+
+  LaunchedEffect(statusPlayer, configPlayer, Unit) {
+    if (Conta.ehAdmin) return@LaunchedEffect
+    while (isActive) {
+      if (statusPlayer.carregado &&
+        LicencaAcesso.contaPrecisaAtivacaoOuRenovacao(statusPlayer, configPlayer) != null
+      ) {
+        player.playWhenReady = false
+        player.pause()
+        android.widget.Toast.makeText(
+          ctx,
+          "Tempo de acesso encerrado. Ative ou renove sua conta.",
+          android.widget.Toast.LENGTH_LONG
+        ).show()
+        aoSair()
+        break
+      }
+      delay(15_000L)
+    }
+  }
+
+  LaunchedEffect(Unit) {
+    if (Conta.ehAdmin) {
+      telaVerificada = true
+      return@LaunchedEffect
+    }
+    val stInicial = LicencaAcesso.lerStatusAcesso(ctx)
+    if (LicencaAcesso.contaPrecisaAtivacaoOuRenovacao(stInicial, configPlayer) != null) {
+      android.widget.Toast.makeText(
+        ctx,
+        "Ative ou renove sua conta para assistir.",
+        android.widget.Toast.LENGTH_LONG
+      ).show()
+      aoSair()
+      return@LaunchedEffect
+    }
+    val perfilId = Conta.perfil?.id ?: "principal"
+    val res = LicencaAcesso.reivindicarTelaPlayer(ctx, perfilId, titulo)
+    if (res is ResultadoTelaPlayer.LimiteAtingido) {
+      limiteTelasBloqueio = res
+      telaVerificada = false
+      carregando = false
+      abertura = false
+      player.playWhenReady = false
+      player.pause()
+    } else {
+      telaVerificada = true
+      while (isActive) {
+        delay(LicencaAcesso.INTERVALO_RENOVAR_TELA_MS)
+        if (limiteTelasBloqueio == null) {
+          LicencaAcesso.renovarTelaPlayer(ctx, Conta.perfil?.id ?: "principal", tituloCanalAtual)
+        }
+      }
+    }
+  }
+
+  LaunchedEffect(tentativa, telaVerificada) {
+    if (limiteTelasBloqueio != null || !telaVerificada) return@LaunchedEffect
     carregando = true
     falha = null
 
@@ -1173,6 +1630,9 @@ private fun Palco(
       var candidataUrl = urlAtual
       var candidataRef = refererAtual
       var candidataHls = ehHlsAtual
+      var candidataUa: String? = null
+      var candidataCookie: String? = null
+      var candidataNome = ""
 
       if (candidataUrl.isBlank() && id > 0) {
         val guardada = Guardados.fonte(ctx, tipo, id, temporada, episodio)
@@ -1180,6 +1640,9 @@ private fun Palco(
           candidataUrl = guardada.url
           candidataRef = guardada.referer
           candidataHls = guardada.ehHls
+          candidataUa = guardada.userAgent
+          candidataCookie = guardada.cookie
+          candidataNome = guardada.nome.orEmpty()
           idiomaAtual = guardada.idioma
         }
       }
@@ -1191,6 +1654,7 @@ private fun Palco(
           player.clearMediaItems()
           val uaCandidato = userAgentsPorUrl[candidataUrl] ?: userAgent
           userAgentRef.set(uaCandidato)
+          cookieRef.set(null)
           val ver = withTimeoutOrNull(4_500L) {
             Fontes.verificar(
               url = candidataUrl,
@@ -1225,17 +1689,40 @@ private fun Palco(
           }
           // Nao envia URL que ja falhou na verificacao (403/404/504/timeout) ao ExoPlayer.
         } else {
-          val ver = Fontes.verificar(candidataUrl, candidataRef)
+          userAgentRef.set(candidataUa)
+          cookieRef.set(candidataCookie)
+          val ver = Fontes.verificar(
+            url = candidataUrl,
+            referer = candidataRef,
+            userAgent = candidataUa,
+            cookie = candidataCookie,
+            duracaoMinimaSegundos = Fontes.duracaoMinimaPara(tipo)
+          )
           if (ver is Fontes.ResultadoVerificacao.Valida) {
             urlOriginalServidorAtual = candidataUrl
+            if (candidataNome.isNotBlank()) nomeServidorAtual = candidataNome
             urlAtual = ver.urlFinal
             refererAtual = ver.referer
             ehHlsAtual = ver.ehHls
             refererRef.set(ver.referer)
+            userAgentRef.set(ver.userAgentFinal ?: candidataUa)
+            cookieRef.set(candidataCookie)
             if (id > 0 && ver.urlFinal != candidataUrl) {
               Guardados.guardarFonte(
                 ctx,
-                Fonte(tipo, id, temporada, episodio, ver.urlFinal, ver.referer, ehHls = ver.ehHls, idioma = idiomaAtual)
+                Fonte(
+                  tipo = tipo,
+                  id = id,
+                  temporada = temporada,
+                  episodio = episodio,
+                  url = ver.urlFinal,
+                  referer = ver.referer,
+                  nome = nomeServidorAtual.ifBlank { null },
+                  ehHls = ver.ehHls,
+                  idioma = idiomaAtual,
+                  userAgent = ver.userAgentFinal ?: candidataUa,
+                  cookie = candidataCookie
+                )
               )
             }
             val posRetomada = resolverPosicaoInicial()
@@ -1273,6 +1760,11 @@ private fun Palco(
           ehHlsAtual = nova.ehHls
           idiomaAtual = nova.idioma
           refererRef.set(nova.referer)
+          userAgentRef.set(nova.userAgent)
+          cookieRef.set(nova.cookie)
+          if (fontesDisponiveis.none { it.url == nova.url }) {
+            fontesDisponiveis = (fontesDisponiveis + nova).distinctBy { it.url }
+          }
           val posRetomada = resolverPosicaoInicial()
           prepararNoPlayer(nova.url, nova.ehHls, posRetomada)
           return@coroutineScope
@@ -1488,41 +1980,41 @@ private fun Palco(
       escopo.launch {
         try {
           delay(250L * errosSeguidos)
-          // 1) Prioriza espelhos ainda nao testados do mesmo idioma, preferindo servidor distinto e HLS/ABR.
-          val candidatosOrdenados = fontesDisponiveis
-            .filter {
-              it.url != falhaUrl &&
-                it.url != falhaOriginalUrl &&
-                it.url !in urlsComFalha
-            }
-            .sortedWith(
-              compareBy<Fonte>(
-                { if (idiomasEquivalentes(it.idioma, idiomaAtual)) 0 else 1 },
-                {
-                  if (nomeServidorAtual.isNotBlank() &&
-                    it.nome?.equals(nomeServidorAtual, ignoreCase = true) == true
-                  ) 1 else 0
-                },
-                {
-                  when {
-                    it.nome.equals("OK.ru", ignoreCase = true) -> 0
-                    it.ehHls -> 1
-                    else -> 2
-                  }
-                }
-              )
-            )
+          val manterPortugues = normalizarCodigoIdioma(idiomaAtual).startsWith("pt")
+          val candidatosFiltrados = fontesDisponiveis.filter {
+            it.url != falhaUrl &&
+              it.url != falhaOriginalUrl &&
+              it.url !in urlsComFalha
+          }
+          val candidatosPrioritarios = if (manterPortugues) {
+            candidatosFiltrados.filter { fonteSuportaPortugues(it) }
+          } else {
+            candidatosFiltrados
+          }
+          val candidatosOrdenados = ordenarCandidatosFailover(
+            fontes = candidatosPrioritarios,
+            idiomaAtual = idiomaAtual,
+            nomeServidorAtual = nomeServidorAtual
+          )
 
           var escolhida: Fonte? = null
           var originalEscolhidaUrl: String? = null
           for (cand in candidatosOrdenados) {
-            val ver = Fontes.verificar(cand.url, cand.referer)
+            val ver = Fontes.verificar(
+              url = cand.url,
+              referer = cand.referer,
+              userAgent = cand.userAgent,
+              cookie = cand.cookie,
+              duracaoMinimaSegundos = Fontes.duracaoMinimaPara(tipo),
+              duracaoMaximaSegundos = Fontes.duracaoMaximaPara(tipo)
+            )
             if (ver is Fontes.ResultadoVerificacao.Valida) {
               escolhida = cand.copy(
                 url = ver.urlFinal,
                 referer = ver.referer,
                 ehHls = ver.ehHls,
-                idiomasEmbutidos = ver.idiomasHls
+                idiomasEmbutidos = ver.idiomasHls,
+                userAgent = ver.userAgentFinal ?: cand.userAgent
               )
               originalEscolhidaUrl = cand.url
               break
@@ -1531,24 +2023,79 @@ private fun Palco(
             }
           }
 
+          val audioEmIngles = ehAudioInglesOuOriginal(idiomaAtual)
+          val escolheuVidyAntesDoMega = escolhida?.nome.equals("Vidy", ignoreCase = true) &&
+            fontesDisponiveis.none { it.nome.equals("MegaEmbed", ignoreCase = true) }
+
+          if (escolheuVidyAntesDoMega && id > 0) {
+            val megaPrimeiro = Fontes.procurarMegaEmbed(
+              tipo = tipo,
+              id = id,
+              temporada = temporada,
+              episodio = episodio,
+              ignorarUrl = falhaUrl,
+              preferirLegendado = audioEmIngles
+            )?.takeUnless { it.url in urlsComFalha }
+            if (megaPrimeiro != null && (!manterPortugues || fonteSuportaPortugues(megaPrimeiro))) {
+              escolhida = megaPrimeiro
+              originalEscolhidaUrl = megaPrimeiro.url
+            }
+          }
+
           val nova = escolhida ?: run {
             Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
             val todas = runCatching {
               Fontes.procurarTodas(tipo, id, temporada, episodio)
-            }.getOrDefault(emptyList())
+            }.getOrDefault(emptyList()).filter { it.url !in urlsComFalha }
             if (todas.isNotEmpty()) fontesDisponiveis = todas
-            todas.firstOrNull {
+
+            val restantes = todas.filter {
               it.url != falhaUrl &&
                 it.url != falhaOriginalUrl &&
-                it.url !in urlsComFalha &&
-                idiomasEquivalentes(it.idioma, idiomaAtual)
+                it.url !in urlsComFalha
             }
-              ?: todas.firstOrNull {
-                it.url != falhaUrl &&
-                  it.url != falhaOriginalUrl &&
-                  it.url !in urlsComFalha
+            val candidatasTodas = ordenarCandidatosFailover(
+              fontes = if (manterPortugues) {
+                restantes.filter { fonteSuportaPortugues(it) }
+              } else {
+                restantes
+              },
+              idiomaAtual = idiomaAtual,
+              nomeServidorAtual = nomeServidorAtual
+            )
+            val melhorDeTodas = candidatasTodas.firstOrNull()
+            val melhorEhVidySemMega = melhorDeTodas?.nome.equals("Vidy", ignoreCase = true) &&
+              todas.none { it.nome.equals("MegaEmbed", ignoreCase = true) }
+
+            val megaDireto = if (melhorDeTodas == null || melhorEhVidySemMega) {
+              Fontes.procurarMegaEmbed(
+                tipo = tipo,
+                id = id,
+                temporada = temporada,
+                episodio = episodio,
+                ignorarUrl = falhaUrl,
+                preferirLegendado = audioEmIngles
+              )?.takeUnless { it.url in urlsComFalha }
+            } else {
+              null
+            }
+
+            if (manterPortugues) {
+              val ptMega = megaDireto?.takeIf { fonteSuportaPortugues(it) }
+              val ptTodas = melhorDeTodas
+              val ptVidy = if (ptMega == null && ptTodas == null) {
+                Fontes.procurarVidyTodas(tipo, id, temporada, episodio, ignorarUrl = falhaUrl)
+                  .firstOrNull { it.url !in urlsComFalha && fonteSuportaPortugues(it) }
+              } else {
+                null
               }
-              ?: todas.firstOrNull { it.url != falhaUrl && it.url != falhaOriginalUrl }
+              ptMega ?: ptTodas ?: ptVidy
+            } else {
+              megaDireto
+                ?: melhorDeTodas
+                ?: Fontes.procurarVidy(tipo, id, temporada, episodio, ignorarUrl = falhaUrl)
+                  ?.takeUnless { it.url in urlsComFalha }
+            }
           }
 
           if (nova != null) {
@@ -1560,6 +2107,11 @@ private fun Palco(
             ehHlsAtual = nova.ehHls
             idiomaAtual = normalizarCodigoIdioma(nova.idioma)
             refererRef.set(nova.referer)
+            userAgentRef.set(nova.userAgent)
+            cookieRef.set(nova.cookie)
+            if (fontesDisponiveis.none { it.url == nova.url }) {
+              fontesDisponiveis = (fontesDisponiveis + nova).distinctBy { it.url }
+            }
             trocasServidorAutomaticas++
             ultimoAutoAjusteAtMs = System.currentTimeMillis()
             rebuffersRecentes.clear()
@@ -1667,8 +2219,12 @@ private fun Palco(
             if (grp.isSelected) {
               indiceSelecionadoAtual = norm
             }
-            if (desejado != null && grupoParaForcar == null && idiomasEquivalentes(desejado, norm)) {
-              grupoParaForcar = grp.mediaTrackGroup
+            if (desejado != null && grupoParaForcar == null) {
+              val matchExato = idiomasEquivalentes(desejado, norm)
+              val matchOrig = normalizarCodigoIdioma(desejado) == "orig" && !norm.startsWith("pt")
+              if (matchExato || matchOrig) {
+                grupoParaForcar = grp.mediaTrackGroup
+              }
             }
 
             audios.add(
@@ -1683,9 +2239,15 @@ private fun Palco(
           } else if (grp.type == C.TRACK_TYPE_TEXT && grp.length > 0) {
             val fmt = grp.getTrackFormat(0)
             val trackId = fmt.id.orEmpty()
-            // So lista aqui faixas embutidas no stream que nao vieram do nosso cache .srt
-            if (!trackId.startsWith("sub_")) {
-              val label = fmt.label?.takeIf { it.isNotBlank() }
+            val labelCru = fmt.label.orEmpty()
+            // Evita duplicar faixas externas .srt que o MergingMediaSource injeta no player
+            val ehNossaExterna = trackId.contains("sub_") ||
+              legendasDisponiveis.any {
+                it.id == trackId ||
+                  (labelCru.isNotBlank() && it.rotulo.equals(labelCru, ignoreCase = true) && it.iso2 == fmt.language.orEmpty())
+              }
+            if (!ehNossaExterna) {
+              val label = labelCru.takeIf { it.isNotBlank() }
                 ?: fmt.language?.let { Fonte.rotuloDeIdioma(it) }
                 ?: "Legenda ${textos.size + 1}"
               textos.add((trackId.ifBlank { label }) to label)
@@ -1706,7 +2268,42 @@ private fun Palco(
             .build()
           idiomaAtual = normalizarCodigoIdioma(desejado)
         } else if (audios.size > 1 && indiceSelecionadoAtual != null) {
-          idiomaAtual = indiceSelecionadoAtual
+          val idxAuto = escolherIndiceAudioEmbutidoAutomatico(
+            idiomasDisponiveis = audios.map { it.idiomaNormalizado },
+            selecionadoAtual = indiceSelecionadoAtual,
+            idiomaAtual = idiomaAtual
+          )
+          val opAuto = idxAuto?.let { audios.getOrNull(it) }
+          val grupoAuto = opAuto?.grupoEmbutido
+          if (opAuto != null && grupoAuto != null) {
+            selecaoDeFaixas.parameters = selecaoDeFaixas.buildUponParameters()
+              .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+              .setOverrideForType(TrackSelectionOverride(grupoAuto, 0))
+              .build()
+            idiomaAtual = opAuto.idiomaNormalizado
+          } else {
+            idiomaAtual = indiceSelecionadoAtual
+          }
+        }
+
+        // Garante que a faixa de legenda selecionada pelo usuario seja a efetivamente ativa no player
+        val legAlvo = legendaAtivaId
+        if (legAlvo != null) {
+          val opAlvo = legendasDisponiveis.firstOrNull { it.id == legAlvo || it.lang == legAlvo }
+          val jaSelecionada = tracks.groups.any { grp ->
+            if (grp.type != C.TRACK_TYPE_TEXT || !grp.isSelected || grp.length == 0) return@any false
+            val fmt = grp.getTrackFormat(0)
+            val idF = fmt.id.orEmpty()
+            if (opAlvo != null) {
+              idF == "sub_${opAlvo.id}" || idF.endsWith(":sub_${opAlvo.id}") ||
+                (fmt.label == opAlvo.rotulo && fmt.language == opAlvo.iso2)
+            } else {
+              idF == legAlvo || fmt.label == legAlvo || fmt.language == legAlvo
+            }
+          }
+          if (!jaSelecionada) {
+            aplicarSelecaoDeLegendaNasFaixas(legAlvo)
+          }
         }
       }
 
@@ -1737,9 +2334,32 @@ private fun Palco(
         ultimoEstadoReproducao = estado
 
         if (estado == Player.STATE_READY) {
+          val dur = player.duration
+          val ehTrailerCurto = dur < Fontes.DURACAO_MINIMA_FILME_SEG * 1000L
+          val ehDecoyIrreal = dur >= Fontes.DURACAO_MAXIMA_FILME_SEG * 1000L
+          if (!aoVivo && tipo == Tipo.FILME && dur > 0L && dur != C.TIME_UNSET &&
+            (ehTrailerCurto || ehDecoyIrreal)
+          ) {
+            player.stop()
+            player.clearMediaItems()
+            if (urlAtual.isNotBlank()) urlsComFalha.add(urlAtual)
+            if (urlOriginalServidorAtual.isNotBlank()) urlsComFalha.add(urlOriginalServidorAtual)
+            fontesDisponiveis = fontesDisponiveis.filterNot {
+              it.url == urlAtual || it.url == urlOriginalServidorAtual
+            }
+            Guardados.apagarFonte(ctx, tipo, id, temporada, episodio)
+            tentarReservaOuRenovar(
+              mensagemOscilacao = if (ehDecoyIrreal) {
+                "Vídeo inválido descartado. Buscando outro servidor..."
+              } else {
+                "Trailer descartado (< 30 min). Filme completo indisponível."
+              },
+              permitirQualidadeComoUltimoRecurso = false
+            )
+            return
+          }
           val alvo = alvoRetomada
           if (seekInicialPendente && alvo > 0L) {
-            val dur = player.duration
             val alvoSeguro = if (dur > 10_000L) alvo.coerceAtMost(dur - 5_000L) else alvo
             if (abs(player.currentPosition - alvoSeguro) > 3_000L) {
               ultimoSeekAtMs = System.currentTimeMillis()
@@ -1805,6 +2425,7 @@ private fun Palco(
     }
     var ultimaPos = player.currentPosition.coerceAtLeast(0L)
     var travadoAcumuladoMs = 0L
+    var semVideoAcumuladoMs = 0L
     while (true) {
       delay(500L)
       val agora = System.currentTimeMillis()
@@ -1816,10 +2437,28 @@ private fun Palco(
       ) {
         ultimaPos = player.currentPosition.coerceAtLeast(0L)
         travadoAcumuladoMs = 0L
+        semVideoAcumuladoMs = 0L
         continue
       }
       val posAgora = player.currentPosition.coerceAtLeast(0L)
       val estadoAgora = player.playbackState
+      val semQuadroVideo = !aoVivo &&
+        tipo == Tipo.FILME &&
+        estadoAgora == Player.STATE_READY &&
+        player.isPlaying &&
+        posAgora > 4_000L &&
+        (player.videoSize.width <= 0 || player.videoSize.height <= 0)
+      if (semQuadroVideo) {
+        semVideoAcumuladoMs += 500L
+        if (semVideoAcumuladoMs >= 4_500L) {
+          semVideoAcumuladoMs = 0L
+          recuperarDeTravamento("Este servidor não entregou imagem de vídeo.", ehErroFatal = true)
+          continue
+        }
+      } else {
+        semVideoAcumuladoMs = 0L
+      }
+
       val avancando = estadoAgora == Player.STATE_READY &&
         player.isPlaying &&
         (posAgora - ultimaPos) >= 200L
@@ -1958,6 +2597,58 @@ private fun Palco(
     }
   }
 
+  // Se o video ficar em pausa por 5 minutos sem voltar a dar play, salva o ponto atual
+  // em "Continuar assistindo" e retorna para a tela inicial.
+  LaunchedEffect(Unit) {
+    var pausadoDesdeElapsedMs: Long? = null
+    var ultimoToqueVisto = ultimoToque
+    var jaSaiuPorPausa = false
+    while (!jaSaiuPorPausa) {
+      delay(1_000L)
+      val agoraElapsed = android.os.SystemClock.elapsedRealtime()
+      val emPausa = deveContarPausaInativa(
+        abertura = abertura,
+        videoPronto = videoPronto,
+        seekInicialPendente = seekInicialPendente,
+        emAnuncioVideo = emAnuncioVideo,
+        trocandoServidor = trocandoServidor,
+        comFalha = falha != null,
+        estaTocando = tocando || player.isPlaying,
+        playWhenReady = player.playWhenReady,
+        modoAvancoTvAtivo = modoAvancoTvAtivo
+      )
+      if (!emPausa) {
+        pausadoDesdeElapsedMs = null
+        ultimoToqueVisto = ultimoToque
+        continue
+      }
+      if (ultimoToque != ultimoToqueVisto) {
+        ultimoToqueVisto = ultimoToque
+        pausadoDesdeElapsedMs = agoraElapsed
+        continue
+      }
+      val inicioPausa = pausadoDesdeElapsedMs
+      if (inicioPausa == null) {
+        pausadoDesdeElapsedMs = agoraElapsed
+      } else if (agoraElapsed - inicioPausa >= LIMITE_PAUSA_INATIVA_MS) {
+        jaSaiuPorPausa = true
+        val posPausa = player.currentPosition.takeIf { it > 0L } ?: onde.coerceAtLeast(0L)
+        if (posPausa >= 1_000L) {
+          salvarProgressoAtual(posPausa)
+        } else {
+          salvarProgressoAtual()
+        }
+        anuncioPauseTvAtivo = null
+        android.widget.Toast.makeText(
+          ctx,
+          "Player fechado após 5 minutos em pausa",
+          android.widget.Toast.LENGTH_SHORT
+        ).show()
+        aoSairParaInicio()
+      }
+    }
+  }
+
   LaunchedEffect(avisoTrocaCanal) {
     if (avisoTrocaCanal != null) {
       delay(3200)
@@ -1965,16 +2656,33 @@ private fun Palco(
     }
   }
 
+  LaunchedEffect(seekNuvemPendenteTick) {
+    if (seekNuvemPendenteTick <= 0) return@LaunchedEffect
+    delay(DEBOUNCE_SEEK_NUVEM_MS)
+    if (jaComecouReproduzir) {
+      salvarProgressoAtual(seekNuvemPendentePosMs, sincronizarNuvem = true)
+    }
+  }
+
   LaunchedEffect(Unit) {
-    var ultimoEnvio = 0L
+    var ultimoEnvioLocalElapsed = 0L
     while (true) {
       if (videoPronto && !seekInicialPendente && !emOverlayAnuncio) {
         val posAtual = player.currentPosition.coerceAtLeast(0L)
         val durAtual = player.duration.takeIf { it > 0L } ?: 0L
-        val agora = System.currentTimeMillis()
-        if (player.isPlaying && durAtual > 0L && posAtual >= 1_000L && agora - ultimoEnvio >= 10_000L) {
-          ultimoEnvio = agora
-          salvarProgressoAtual(posAtual)
+        val agoraElapsed = android.os.SystemClock.elapsedRealtime()
+        if (player.isPlaying && durAtual > 0L && posAtual >= 1_000L &&
+          agoraElapsed - ultimoEnvioLocalElapsed >= INTERVALO_SALVAR_LOCAL_MS
+        ) {
+          ultimoEnvioLocalElapsed = agoraElapsed
+          val terminouAgora = (posAtual.toFloat() / durAtual.toFloat()) >= 0.90f
+          val enviarNuvemAgora = deveEnviarCheckpointPeriodicoNuvem(
+            ultimoEnvioNuvemElapsedMs = ultimoEnvioNuvemElapsedMs,
+            agoraElapsedMs = agoraElapsed,
+            terminouAgora = terminouAgora,
+            jaEnviouTerminouNuvem = ultimoTerminouEnviadoNuvem
+          )
+          salvarProgressoAtual(posAtual, sincronizarNuvem = enviarNuvemAgora)
         }
         val pertoAgora = durAtual > 0L &&
           (durAtual - posAtual) <= 180_000L &&
@@ -2048,7 +2756,11 @@ private fun Palco(
     ultimoSeekAtMs = System.currentTimeMillis()
     player.seekTo(alvo)
     onde = alvo
-    if (jaComecouReproduzir) salvarProgressoAtual(alvo)
+    if (jaComecouReproduzir) {
+      salvarProgressoAtual(alvo, sincronizarNuvem = false)
+      seekNuvemPendentePosMs = alvo
+      seekNuvemPendenteTick++
+    }
     avisoPulo = if (ms > 0) "+${ms / 1000}s" else "${ms / 1000}s"
   }
 
@@ -2160,7 +2872,7 @@ private fun Palco(
     procurandoProximo = true
     escopo.launch {
       val proximaTemp = if (totalEpisodios > 0 && episodio >= totalEpisodios && temProximaTemporada) {
-        temporada + 1
+        proximaTemporadaNumero
       } else {
         temporada
       }
@@ -2213,64 +2925,16 @@ private fun Palco(
 
   // Lista unificada de opcoes de audio (faixas embutidas multi-audio + streams/masters com outros idiomas).
   val opcoesAudio = remember(fontesDisponiveis, faixasAudioEmbutidas, idiomaAtual) {
-    val saida = ArrayList<OpcaoAudioPlayer>()
-    if (faixasAudioEmbutidas.size > 1) {
-      val vistos = HashSet<String>()
-      faixasAudioEmbutidas
-        .sortedBy { if (it.idiomaNormalizado.startsWith("pt")) 0 else 1 }
-        .forEach { op ->
-          if (vistos.add(op.idiomaNormalizado)) {
-            saida.add(op)
-          }
-        }
-    } else {
-      val porIdioma = LinkedHashMap<String, Pair<Fonte, String?>>()
-      for (f in fontesDisponiveis) {
-        if (f.idiomasEmbutidos.size > 1) {
-          for (embLang in f.idiomasEmbutidos) {
-            val norm = normalizarCodigoIdioma(embLang)
-            if (!porIdioma.containsKey(norm)) {
-              porIdioma[norm] = f to norm
-            }
-          }
-        } else {
-          val norm = normalizarCodigoIdioma(f.idioma)
-          if (!porIdioma.containsKey(norm)) {
-            porIdioma[norm] = f to null
-          }
-        }
-      }
-      if (porIdioma.isEmpty()) {
-        val norm = normalizarCodigoIdioma(idiomaAtual)
-        saida.add(
-          OpcaoAudioPlayer(
-            chave = "srv_$norm",
-            rotulo = Fonte.rotuloDeIdioma(norm),
-            idiomaNormalizado = norm
-          )
-        )
-      } else {
-        porIdioma.entries
-          .sortedBy { if (it.key.startsWith("pt")) 0 else 1 }
-          .forEach { (norm, par) ->
-            saida.add(
-              OpcaoAudioPlayer(
-                chave = "srv_$norm",
-                rotulo = Fonte.rotuloDeIdioma(norm),
-                idiomaNormalizado = norm,
-                fonte = par.first,
-                idiomaAlvoEmbutido = par.second
-              )
-            )
-          }
-      }
-    }
-    saida
+    montarOpcoesAudioPlayer(
+      fontesDisponiveis = fontesDisponiveis,
+      faixasAudioEmbutidas = faixasAudioEmbutidas,
+      idiomaAtual = idiomaAtual
+    )
   }
 
-  val temSegundoAudio = opcoesAudio.size > 1
-  val opcaoAudioPrincipal = opcoesAudio.firstOrNull()
-  val opcaoAudioSecundaria = opcoesAudio.getOrNull(1)
+  val focosAudioBarra = remember(opcoesAudio.size) {
+    List(opcoesAudio.size) { FocusRequester() }
+  }
 
   // Intercepta D-pad a nivel de Activity caso InputMode.Touch tenha removido o foco.
   DisposableEffect(Unit) {
@@ -2289,7 +2953,12 @@ private fun Palco(
   ) {
     aoRegistrarInterceptorDpad {
       runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
-      if (abertura || emOverlayAnuncio) return@aoRegistrarInterceptorDpad false
+      if (emOverlayAnuncio) return@aoRegistrarInterceptorDpad false
+      if (abertura) {
+        abertura = false
+        acordar()
+        return@aoRegistrarInterceptorDpad true
+      }
       when {
         falha != null && !falhaTemFoco -> {
           runCatching { focoTentarNovamente.requestFocus() }
@@ -2514,7 +3183,10 @@ private fun Palco(
       .pointerInput(Unit) {
         detectTapGestures {
           if (emOverlayAnuncio) return@detectTapGestures
-          if (painelAudioLegendasAberto) {
+          if (abertura) {
+            abertura = false
+            acordar()
+          } else if (painelAudioLegendasAberto) {
             acordar()
             painelAudioLegendasAberto = false
           } else if (painelEstiloLegendaAberto) {
@@ -2556,11 +3228,13 @@ private fun Palco(
       AberturaMovFlix(
         videoPronto = videoPronto,
         compacto = compacto,
+        esperaMaximaMs = 2_000L,
         aoComecarZoom = {
           if (!player.isPlaying) player.play()
         },
         aoTerminar = {
           abertura = false
+          if (!videoPronto) acordar()
           if (!player.isPlaying) player.play()
         }
       )
@@ -2568,7 +3242,24 @@ private fun Palco(
 
     if ((carregando || procurandoProximo || carregandoLegendas) && !abertura && falha == null) {
       Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Rodinha(tamanho = 50)
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          Rodinha(tamanho = 50)
+          if (progressoTraducaoLegenda != null && !painelAudioLegendasAberto) {
+            Text(
+              text = "Traduzindo legenda para Português (${progressoTraducaoLegenda}%)...",
+              color = Color.White,
+              fontSize = 14.sp,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xBB0B101B))
+                .padding(horizontal = 14.dp, vertical = 7.dp)
+            )
+          }
+        }
       }
     }
 
@@ -3101,7 +3792,7 @@ private fun Palco(
                     }
                     left = focoPlayPause
                     right = focoTrilho
-                    down = if (opcaoAudioPrincipal != null) focoBtnAudio1 else focoBtnOutro
+                    down = focosAudioBarra.firstOrNull() ?: focoBtnOutro
                   }
               ) {
                 if (modoAvancoTvAtivo) confirmarScrubTv() else virarPlay()
@@ -3142,7 +3833,12 @@ private fun Palco(
                     onde = alvo
                     ultimoSeekAtMs = System.currentTimeMillis()
                     player.seekTo(alvo)
-                    if (jaComecouReproduzir) salvarProgressoAtual(alvo)
+                    if (jaComecouReproduzir) salvarProgressoAtual(alvo, sincronizarNuvem = false)
+                  }
+                },
+                aoSoltarArrasto = {
+                  if (jaComecouReproduzir && quanto > 0) {
+                    salvarProgressoAtual(alvoRetomada, sincronizarNuvem = true)
                   }
                 },
                 aoPularTecla = { deltaMs ->
@@ -3163,18 +3859,8 @@ private fun Palco(
           if (!aoVivo && (!modoTvPlayer || !modoAvancoTvAtivo)) {
             Spacer(Modifier.height(if (compacto) 8.dp else 12.dp))
 
-            // Barra inferior: idiomas de audio disponiveis + [Outro...] (audio/legendas) + [⚙] (estilo da legenda)
-            val audioPrincipalAtivo = opcaoAudioPrincipal != null &&
-              idiomasEquivalentes(idiomaAtual, opcaoAudioPrincipal.idiomaNormalizado)
-            val audioSecundarioAtivo = temSegundoAudio &&
-              opcaoAudioSecundaria != null &&
-              !audioPrincipalAtivo &&
-              idiomasEquivalentes(idiomaAtual, opcaoAudioSecundaria.idiomaNormalizado)
-            val esquerdaDoOutro = when {
-              temSegundoAudio && opcaoAudioSecundaria != null -> focoBtnAudio2
-              opcaoAudioPrincipal != null -> focoBtnAudio1
-              else -> focoBtnOutro
-            }
+            // Barra inferior: todos os idiomas de audio disponiveis + [Outro...] (audio/legendas) + [⚙] (estilo da legenda)
+            val esquerdaDoOutro = focosAudioBarra.lastOrNull() ?: focoBtnOutro
 
             Row(
               Modifier
@@ -3183,43 +3869,30 @@ private fun Palco(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(if (compacto) 8.dp else 10.dp)
             ) {
-              if (opcaoAudioPrincipal != null) {
-                PilulaNetflixPlayer(
-                  texto = opcaoAudioPrincipal.rotulo,
-                  selecionado = audioPrincipalAtivo,
-                  compacto = compacto,
-                  tag = "player_audio_primary_pill",
-                  modifier = Modifier
-                    .focusRequester(focoBtnAudio1)
-                    .focusProperties {
-                      up = focoPlayPause
-                      down = focoBtnAudio1
-                      left = focoBtnAudio1
-                      right = if (temSegundoAudio) focoBtnAudio2 else focoBtnOutro
-                    }
-                ) {
-                  acordar()
-                  selecionarAudio(opcaoAudioPrincipal)
+              opcoesAudio.forEachIndexed { idx, opcao ->
+                val ativo = idiomasEquivalentes(idiomaAtual, opcao.idiomaNormalizado)
+                val focoAtual = focosAudioBarra[idx]
+                val tagAudio = when (idx) {
+                  0 -> "player_audio_primary_pill"
+                  1 -> "player_audio_secondary_pill"
+                  else -> "player_audio_pill_$idx"
                 }
-              }
-
-              if (temSegundoAudio && opcaoAudioSecundaria != null) {
                 PilulaNetflixPlayer(
-                  texto = opcaoAudioSecundaria.rotulo,
-                  selecionado = audioSecundarioAtivo,
+                  texto = opcao.rotulo,
+                  selecionado = ativo,
                   compacto = compacto,
-                  tag = "player_audio_secondary_pill",
+                  tag = tagAudio,
                   modifier = Modifier
-                    .focusRequester(focoBtnAudio2)
+                    .focusRequester(focoAtual)
                     .focusProperties {
                       up = focoPlayPause
-                      down = focoBtnAudio2
-                      left = focoBtnAudio1
-                      right = focoBtnOutro
+                      down = focoAtual
+                      left = if (idx > 0) focosAudioBarra[idx - 1] else focoAtual
+                      right = if (idx < opcoesAudio.lastIndex) focosAudioBarra[idx + 1] else focoBtnOutro
                     }
                 ) {
                   acordar()
-                  selecionarAudio(opcaoAudioSecundaria)
+                  selecionarAudio(opcao)
                 }
               }
 
@@ -3267,8 +3940,38 @@ private fun Palco(
 
     // Modal "Outro..." -> Qualidade ABR, Servidores, Audio e Legendas completas
     if (!aoVivo && painelAudioLegendasAberto && !abertura && falha == null) {
-      val servidoresDisponiveis = remember(fontesDisponiveis) {
-        fontesDisponiveis.distinctBy { it.url }
+      val servidoresDisponiveis = remember(fontesDisponiveis, idiomaAtual) {
+        filtrarServidoresParaMenu(fontesDisponiveis, idiomaAtual)
+      }
+      var buscandoVidy by remember { mutableStateOf(false) }
+      var buscandoMegaEmbed by remember { mutableStateOf(false) }
+      val podeBuscarVidy = id > 0 && fontesDisponiveis.none {
+        it.nome.equals("Vidy", ignoreCase = true)
+      }
+      val podeBuscarMegaEmbed = id > 0 && fontesDisponiveis.none {
+        it.nome.equals("MegaEmbed", ignoreCase = true)
+      }
+      val isosEmbutidos = remember(faixasLegendaEmbutidas) {
+        buildSet {
+          for ((idF, label) in faixasLegendaEmbutidas) {
+            val l = "$idF $label".lowercase()
+            if (l.contains("portug") || l == "pt" || l.contains("pt-br") || l.contains("pob") || l.contains("por")) add("pt")
+            if (l.contains("espan") || l.contains("span") || l == "es" || l.contains("spa")) add("es")
+            if (l.contains("engl") || l.contains("ingl") || l == "en" || l.contains("eng")) add("en")
+            if (l.contains("fran") || l.contains("fren") || l == "fr" || l.contains("fra")) add("fr")
+            if (l.contains("ital") || l == "it" || l.contains("ita")) add("it")
+            if (l.contains("alem") || l.contains("germ") || l == "de" || l.contains("ger") || l.contains("deu")) add("de")
+            if (l.contains("russ") || l == "ru" || l.contains("rus")) add("ru")
+            if (l.contains("arab") || l.contains("árab") || l == "ar" || l.contains("ara")) add("ar")
+            if (l.contains("kore") || l.contains("core") || l == "ko" || l.contains("kor")) add("ko")
+            if (l.contains("japa") || l.contains("japo") || l == "ja" || l.contains("jpn")) add("ja")
+            if (l.contains("chin") || l == "zh" || l.contains("chi") || l.contains("zho")) add("zh")
+          }
+        }
+      }
+      val legendasParaMenu = remember(legendasDisponiveis, isosEmbutidos) {
+        if (isosEmbutidos.isEmpty()) legendasDisponiveis
+        else legendasDisponiveis.filter { it.traduzidaDe == null || it.iso2 !in isosEmbutidos }
       }
       PainelAudioELegendas(
         compacto = compacto,
@@ -3277,12 +3980,18 @@ private fun Palco(
         qualidadeAtual = qualidade,
         servidoresDisponiveis = servidoresDisponiveis,
         urlAtualServidor = urlAtual,
+        podeBuscarVidy = podeBuscarVidy,
+        buscandoVidy = buscandoVidy,
+        podeBuscarMegaEmbed = podeBuscarMegaEmbed,
+        buscandoMegaEmbed = buscandoMegaEmbed,
         opcoesAudio = opcoesAudio,
         idiomaAudioAtivo = idiomaAtual,
-        legendas = legendasDisponiveis,
+        legendas = legendasParaMenu,
         faixasLegendaEmbutidas = faixasLegendaEmbutidas,
         legendaAtivaId = legendaAtivaId,
         carregandoLegendas = carregandoLegendas,
+        progressoTraducao = progressoTraducaoLegenda,
+        idiomaTraduzindo = idiomaTraduzindo,
         aoMudarFoco = { painelAudioTemFoco = it },
         aoRegistrarRecuperarFoco = { recuperarFocoPainelAudio = it },
         aoSelecionarQualidade = { op ->
@@ -3292,6 +4001,73 @@ private fun Palco(
         },
         aoSelecionarServidor = { fonte ->
           selecionarServidor(fonte)
+        },
+        aoBuscarVidy = {
+          if (!buscandoVidy && id > 0) {
+            buscandoVidy = true
+            escopo.launch {
+              val vidyFontes = Fontes.procurarVidyTodas(tipo, id, temporada, episodio)
+              buscandoVidy = false
+              if (vidyFontes.isNotEmpty()) {
+                val novaLista = Fontes.ordenarFontesPrioridade(
+                  (fontesDisponiveis + vidyFontes).distinctBy { it.url }
+                )
+                fontesDisponiveis = novaLista
+                val emPortuguesAgora = normalizarCodigoIdioma(idiomaAtual).startsWith("pt")
+                val vidyPt = vidyFontes.firstOrNull { fonteSuportaPortugues(it) }
+                if (emPortuguesAgora && vidyPt == null && novaLista.any { fonteSuportaPortugues(it) }) {
+                  android.widget.Toast.makeText(
+                    ctx,
+                    "Vidy carregado (áudio em inglês/original em Áudio). Mantendo português.",
+                    android.widget.Toast.LENGTH_SHORT
+                  ).show()
+                } else {
+                  selecionarServidor(vidyPt ?: vidyFontes.first())
+                  painelAudioLegendasAberto = false
+                }
+              } else {
+                android.widget.Toast.makeText(
+                  ctx,
+                  "Vidy indisponível para este título agora.",
+                  android.widget.Toast.LENGTH_SHORT
+                ).show()
+              }
+            }
+          }
+        },
+        aoBuscarMegaEmbed = {
+          if (!buscandoMegaEmbed && id > 0) {
+            buscandoMegaEmbed = true
+            escopo.launch {
+              val megaFontes = Fontes.procurarMegaEmbedTodas(tipo, id, temporada, episodio)
+              buscandoMegaEmbed = false
+              if (megaFontes.isNotEmpty()) {
+                val novaLista = Fontes.ordenarFontesPrioridade(
+                  (fontesDisponiveis + megaFontes).distinctBy { it.url }
+                )
+                fontesDisponiveis = novaLista
+                val emPortuguesAgora = normalizarCodigoIdioma(idiomaAtual).startsWith("pt")
+                val megaPt = megaFontes.firstOrNull { fonteSuportaPortugues(it) }
+                if (emPortuguesAgora && megaPt == null && novaLista.any { fonteSuportaPortugues(it) }) {
+                  android.widget.Toast.makeText(
+                    ctx,
+                    "MegaEmbed sem versão dublada neste título. Mantendo português.",
+                    android.widget.Toast.LENGTH_SHORT
+                  ).show()
+                } else {
+                  selecionarServidor(megaPt ?: megaFontes.first())
+                  painelAudioLegendasAberto = false
+                }
+              } else {
+                android.widget.Toast.makeText(
+                  ctx,
+                  if (tipo == Tipo.FILME) "MegaEmbed sem filme completo agora (apenas trailer ou indisponível)."
+                  else "MegaEmbed indisponível para este título agora.",
+                  android.widget.Toast.LENGTH_SHORT
+                ).show()
+              }
+            }
+          }
         },
         aoSelecionarAudio = { op ->
           selecionarAudio(op)
@@ -3311,7 +4087,7 @@ private fun Palco(
       )
     }
 
-    // Overlay estilo Foto 2 Netflix: Tamanho (pequeno/medio/grande) e Estilo (sombra / branco com preto / amarelo com preto / preto com branco)
+    // Overlay estilo Foto 2 Netflix: Tamanho e Estilo da legenda
     if (!aoVivo && painelEstiloLegendaAberto && !abertura && falha == null) {
       PainelEstiloLegendaNetflix(
         compacto = compacto,
@@ -3395,6 +4171,16 @@ private fun Palco(
           anuncioPauseTvAtivo = null
           acordar()
         }
+      )
+    }
+
+    val bloqueioTelas = limiteTelasBloqueio
+    if (bloqueioTelas != null) {
+      ModalLimiteTelasPlayer(
+        emUso = bloqueioTelas.emUso,
+        limite = bloqueioTelas.limite,
+        aparelhosAtivos = bloqueioTelas.aparelhosAtivos,
+        aoVoltar = { fecharComSeguranca() }
       )
     }
   }
@@ -3919,6 +4705,7 @@ private fun PainelEstiloLegendaNetflix(
           }
         }
       }
+
     }
   }
 }
@@ -3935,25 +4722,36 @@ private fun PainelAudioELegendas(
   qualidadeAtual: String,
   servidoresDisponiveis: List<Fonte>,
   urlAtualServidor: String,
+  podeBuscarVidy: Boolean = false,
+  buscandoVidy: Boolean = false,
+  podeBuscarMegaEmbed: Boolean = false,
+  buscandoMegaEmbed: Boolean = false,
   opcoesAudio: List<OpcaoAudioPlayer>,
   idiomaAudioAtivo: String,
   legendas: List<LegendaOpcao>,
   faixasLegendaEmbutidas: List<Pair<String, String>>,
   legendaAtivaId: String?,
   carregandoLegendas: Boolean,
+  progressoTraducao: Int? = null,
+  idiomaTraduzindo: String? = null,
   aoMudarFoco: (Boolean) -> Unit = {},
   aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
   aoSelecionarQualidade: (OpcaoQualidadeVideo) -> Unit,
   aoSelecionarServidor: (Fonte) -> Unit,
+  aoBuscarVidy: () -> Unit = {},
+  aoBuscarMegaEmbed: () -> Unit = {},
   aoSelecionarAudio: (OpcaoAudioPlayer) -> Unit,
   aoSelecionarLegenda: (String?) -> Unit,
   aoFechar: () -> Unit
 ) {
   val inputMode = LocalInputModeManager.current
-  val temVariosServidores = servidoresDisponiveis.size > 1
+  val temVariosServidores = servidoresDisponiveis.size > 1 || podeBuscarVidy || podeBuscarMegaEmbed
+  val totalBotoesServidor = servidoresDisponiveis.size +
+    (if (podeBuscarMegaEmbed) 1 else 0) +
+    (if (podeBuscarVidy) 1 else 0)
   val totalLegendas = 1 + legendas.size + faixasLegendaEmbutidas.size
   val focosQualidade = remember(qualidadesVideo.size) { List(qualidadesVideo.size.coerceAtLeast(1)) { FocusRequester() } }
-  val focosServidor = remember(servidoresDisponiveis.size) { List(servidoresDisponiveis.size.coerceAtLeast(1)) { FocusRequester() } }
+  val focosServidor = remember(totalBotoesServidor) { List(totalBotoesServidor.coerceAtLeast(1)) { FocusRequester() } }
   val focosAudio = remember(opcoesAudio.size) { List(opcoesAudio.size.coerceAtLeast(1)) { FocusRequester() } }
   val focosLegenda = remember(totalLegendas) { List(totalLegendas.coerceAtLeast(1)) { FocusRequester() } }
   val focoFechar = remember { FocusRequester() }
@@ -4120,11 +4918,49 @@ private fun PainelAudioELegendas(
                     up = focosQualidade.first()
                     down = if (idx == 0 && opcoesAudio.isNotEmpty()) focosAudio.first() else focosLegenda.first()
                     left = if (idx > 0) focosServidor[idx - 1] else focosServidor[idx]
-                    right = if (idx < servidoresDisponiveis.lastIndex) focosServidor[idx + 1] else focosServidor[idx]
+                    right = if (idx + 1 < totalBotoesServidor) focosServidor[idx + 1] else focosServidor[idx]
                   }
               ) {
                 aoSelecionarServidor(srv)
                 aoFechar()
+              }
+            }
+            if (podeBuscarMegaEmbed) {
+              val idxMega = servidoresDisponiveis.size
+              PilulaNetflixPlayer(
+                texto = if (buscandoMegaEmbed) "Buscando MegaEmbed..." else "MegaEmbed",
+                selecionado = false,
+                compacto = true,
+                tag = "modal_server_megaembed",
+                modifier = Modifier
+                  .focusRequester(focosServidor[idxMega])
+                  .focusProperties {
+                    up = focosQualidade.first()
+                    down = if (opcoesAudio.isNotEmpty()) focosAudio.first() else focosLegenda.first()
+                    left = if (idxMega > 0) focosServidor[idxMega - 1] else focosServidor[idxMega]
+                    right = if (idxMega + 1 < totalBotoesServidor) focosServidor[idxMega + 1] else focosServidor[idxMega]
+                  }
+              ) {
+                aoBuscarMegaEmbed()
+              }
+            }
+            if (podeBuscarVidy) {
+              val idxVidy = servidoresDisponiveis.size + (if (podeBuscarMegaEmbed) 1 else 0)
+              PilulaNetflixPlayer(
+                texto = if (buscandoVidy) "Buscando Vidy..." else "Vidy (Multi)",
+                selecionado = false,
+                compacto = true,
+                tag = "modal_server_vidy",
+                modifier = Modifier
+                  .focusRequester(focosServidor[idxVidy])
+                  .focusProperties {
+                    up = focosQualidade.first()
+                    down = if (opcoesAudio.isNotEmpty()) focosAudio.first() else focosLegenda.first()
+                    left = if (idxVidy > 0) focosServidor[idxVidy - 1] else focosServidor[idxVidy]
+                    right = focosServidor[idxVidy]
+                  }
+              ) {
+                aoBuscarVidy()
               }
             }
           }
@@ -4188,7 +5024,10 @@ private fun PainelAudioELegendas(
               fontSize = 13.sp,
               fontWeight = FontWeight.Bold
             )
-            if (carregandoLegendas) {
+            if (progressoTraducao != null) {
+              val nomeIdioma = idiomaTraduzindo ?: "legenda"
+              Text("Traduzindo $nomeIdioma ($progressoTraducao%)...", color = Cor.accent, fontSize = 11.sp)
+            } else if (carregandoLegendas) {
               Text("Carregando...", color = Cor.muted, fontSize = 11.sp)
             }
           }
@@ -4254,7 +5093,7 @@ private fun PainelAudioELegendas(
 
           if (legendas.isEmpty() && faixasLegendaEmbutidas.isEmpty()) {
             Text(
-              text = "Nenhuma legenda externa encontrada para este título.",
+              text = "Nenhuma legenda encontrada para este título.",
               color = Cor.muted,
               fontSize = 12.sp,
               modifier = Modifier.padding(top = 6.dp)
@@ -4283,7 +5122,7 @@ private fun ItemModalAudioLegenda(
     modifier
       .testTag(tag)
       .fillMaxWidth()
-      .heightIn(min = 44.dp)
+      .heightIn(min = 48.dp)
       .clip(RoundedCornerShape(8.dp))
       .background(
         when {
@@ -4852,6 +5691,7 @@ private fun TrilhoWeb(
   corProgresso: Color = Cor.accent,
   modifier: Modifier = Modifier,
   aoArrastar: (Float) -> Unit,
+  aoSoltarArrasto: () -> Unit = {},
   aoPularTecla: (Long) -> Unit
 ) {
   val fonte = remember { MutableInteractionSource() }
@@ -4881,10 +5721,14 @@ private fun TrilhoWeb(
         detectTapGestures { offset ->
           val alvo = (offset.x / larguraPx.toFloat()).coerceIn(0f, 1f)
           aoArrastar(alvo)
+          aoSoltarArrasto()
         }
       }
       .pointerInput(Unit) {
-        detectHorizontalDragGestures { change, _ ->
+        detectHorizontalDragGestures(
+          onDragEnd = { aoSoltarArrasto() },
+          onDragCancel = { aoSoltarArrasto() }
+        ) { change, _ ->
           change.consume()
           val alvo = (change.position.x / larguraPx.toFloat()).coerceIn(0f, 1f)
           aoArrastar(alvo)

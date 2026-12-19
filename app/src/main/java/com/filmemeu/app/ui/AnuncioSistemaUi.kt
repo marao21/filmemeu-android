@@ -30,12 +30,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -639,6 +642,125 @@ fun FaixaAvisoAdminManutencao(
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier.weight(1f)
     )
+  }
+}
+
+/**
+ * Aviso exibido a partir de 3 dias antes do vencimento mensal do plano para o usuario renovar sem perder o dia base.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FaixaAvisoVencimentoPlano(
+  diasRestantes: Int,
+  dataVencimentoTexto: String,
+  compacto: Boolean,
+  modifier: Modifier = Modifier,
+  aoRenovar: () -> Unit,
+  aoDispensar: (() -> Unit)? = null
+) {
+  val urgente = diasRestantes <= 1
+  val corBorda = if (urgente) Cor.danger else Cor.warn
+  val fundo = if (urgente) {
+    Brush.horizontalGradient(listOf(Color(0xFF3F1219), Color(0xFF281119)))
+  } else {
+    Brush.horizontalGradient(listOf(Color(0xFF342107), Color(0xFF1F160A)))
+  }
+  val titulo = when (diasRestantes) {
+    0 -> "Seu plano vence hoje ($dataVencimentoTexto)"
+    1 -> "Seu plano vence amanhã ($dataVencimentoTexto)"
+    else -> "Seu plano vence em $diasRestantes dias ($dataVencimentoTexto)"
+  }
+  val subtitulo = when (diasRestantes) {
+    0 -> "Renove hoje para continuar no seu dia todo mês. Amanhã o acesso será bloqueado."
+    1 -> "Renove agora para manter sua data atual sem interromper o acesso."
+    else -> "Renove antecipado para continuar sempre no mesmo dia todo mês."
+  }
+
+  Row(
+    modifier = modifier
+      .testTag("plan_expiry_warning_banner")
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(14.dp))
+      .background(fundo)
+      .border(1.2.dp, corBorda.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
+      .padding(horizontal = if (compacto) 12.dp else 16.dp, vertical = if (compacto) 10.dp else 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    Box(
+      Modifier
+        .size(40.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .background(corBorda.copy(alpha = 0.18f)),
+      contentAlignment = Alignment.Center
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Warning,
+        contentDescription = "Aviso de vencimento do plano",
+        tint = corBorda,
+        modifier = Modifier.size(22.dp)
+      )
+    }
+
+    Column(
+      Modifier.weight(1f),
+      verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+      Text(
+        text = titulo,
+        color = Color.White,
+        fontSize = if (compacto) 13.5.sp else 14.5.sp,
+        fontWeight = FontWeight.Bold
+      )
+      Text(
+        text = subtitulo,
+        color = Color(0xFFFDE68A),
+        fontSize = if (compacto) 11.5.sp else 12.5.sp,
+        lineHeight = 16.sp
+      )
+      Spacer(Modifier.height(2.dp))
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val fonteBtn = remember { MutableInteractionSource() }
+        val focadoBtn by fonteBtn.collectIsFocusedAsState()
+        val hoverBtn by fonteBtn.collectIsHoveredAsState()
+        val destaqueBtn = focadoBtn || hoverBtn
+        Row(
+          Modifier
+            .testTag("plan_expiry_warning_renew_button")
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (destaqueBtn) Color.White else corBorda)
+            .hoverable(interactionSource = fonteBtn)
+            .focusable(interactionSource = fonteBtn)
+            .aoConfirmarTecla(aoConfirmar = aoRenovar)
+            .clickable(interactionSource = fonteBtn, indication = null) { aoRenovar() }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Autorenew,
+            contentDescription = null,
+            tint = Color(0xFF090A0F),
+            modifier = Modifier.size(16.dp)
+          )
+          Text(
+            text = "Renovar agora",
+            color = Color(0xFF090A0F),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.ExtraBold
+          )
+        }
+      }
+    }
+
+    if (aoDispensar != null) {
+      BotaoFecharDiscreto(
+        tag = "plan_expiry_warning_dismiss",
+        aoTocar = aoDispensar
+      )
+    }
   }
 }
 

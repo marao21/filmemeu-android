@@ -32,6 +32,12 @@ data class UsuarioPainel(
   val modelo: String = "",
   val versaoApp: String = "",
   val telaAtual: String = "",
+  val ativado: Boolean = false,
+  val limitePerfis: Int = 0,
+  val incluiInfantil: Boolean = false,
+  val assinaturaAteMs: Long = 0L,
+  val vencimentoManual: Boolean = false,
+  val aparelhoHash: String = "",
   val createdAtMs: Long = 0L,
   val updatedAtMs: Long = 0L
 ) {
@@ -82,6 +88,13 @@ data class SistemaConfig(
   val manutencaoAtiva: Boolean = false,
   val manutencaoMensagem: String = "",
   val tvAoVivoAtiva: Boolean = true,
+  val cobrancaAtiva: Boolean = false,
+  val cobrancaAtivadaEmMs: Long = 0L,
+  val diasGratisAposAtivacao: Int = 30,
+  val precoPerfilCentavos: Int = 1000,
+  val precoRenovacaoCentavos: Int = 1500,
+  val chavePixManual: String = "",
+  val pixApiUrl: String = PainelAdmin.PIX_API_URL_PADRAO,
   val atualizadoEmMs: Long = 0L
 )
 
@@ -102,7 +115,8 @@ data class ResumoPainelAdmin(
  */
 object PainelAdmin {
 
-  const val JANELA_ONLINE_MS = 180_000L
+  const val JANELA_ONLINE_MS = 360_000L
+  const val PIX_API_URL_PADRAO = "https://qdrpsdmdewlhueuzlqxo.supabase.co/functions/v1/pix"
   const val MAX_ANUNCIOS = 50
   const val MIN_ANUNCIOS_POR_FILME = 1
   const val MAX_ANUNCIOS_POR_FILME = 5
@@ -440,6 +454,12 @@ object PainelAdmin {
     val modelo = doc.getString("modelo")?.trim().orEmpty()
     val versaoApp = doc.getString("versaoApp")?.trim().orEmpty()
     val telaAtual = doc.getString("telaAtual")?.trim().orEmpty()
+    val ativado = doc.getBoolean("ativado") ?: false
+    val limitePerfis = (doc.get("limitePerfis") as? Number)?.toInt()?.coerceIn(0, 20) ?: 0
+    val incluiInfantil = doc.getBoolean("incluiInfantil") ?: false
+    val assinaturaAteMs = (doc.get("assinaturaAteMs") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+    val vencimentoManual = doc.getBoolean("vencimentoManual") ?: false
+    val aparelhoHash = doc.getString("aparelhoHash")?.trim().orEmpty()
     return UsuarioPainel(
       uid = uid,
       displayName = displayName,
@@ -450,6 +470,12 @@ object PainelAdmin {
       modelo = modelo,
       versaoApp = versaoApp,
       telaAtual = telaAtual,
+      ativado = ativado,
+      limitePerfis = limitePerfis,
+      incluiInfantil = incluiInfantil,
+      assinaturaAteMs = assinaturaAteMs,
+      vencimentoManual = vencimentoManual,
+      aparelhoHash = aparelhoHash,
       createdAtMs = timestampMs(doc, "createdAt"),
       updatedAtMs = timestampMs(doc, "updatedAt")
     )
@@ -502,6 +528,17 @@ object PainelAdmin {
       manutencaoAtiva = doc.getBoolean("manutencaoAtiva") ?: false,
       manutencaoMensagem = doc.getString("manutencaoMensagem")?.trim().orEmpty(),
       tvAoVivoAtiva = doc.getBoolean("tvAoVivoAtiva") ?: true,
+      cobrancaAtiva = doc.getBoolean("cobrancaAtiva") ?: false,
+      cobrancaAtivadaEmMs = (doc.get("cobrancaAtivadaEmMs") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
+      diasGratisAposAtivacao = ((doc.get("diasGratisAposAtivacao") as? Number)?.toInt() ?: 30).coerceIn(1, 365),
+      precoPerfilCentavos = ((doc.get("precoPerfilCentavos") as? Number)?.toInt() ?: 1000).coerceIn(0, 1_000_000),
+      precoRenovacaoCentavos = ((doc.get("precoRenovacaoCentavos") as? Number)?.toInt() ?: 1500).coerceIn(0, 1_000_000),
+      chavePixManual = doc.getString("chavePixManual")?.trim().orEmpty(),
+      pixApiUrl = if (doc.contains("pixApiUrl")) {
+        doc.getString("pixApiUrl")?.trim().orEmpty()
+      } else {
+        PIX_API_URL_PADRAO
+      },
       atualizadoEmMs = timestampMs(doc, "updatedAt")
     )
   }
@@ -695,6 +732,22 @@ object PainelAdmin {
     }
 
     val mensagemLimpa = config.manutencaoMensagem.trim().take(400)
+    val chavePixLimpa = config.chavePixManual.trim().take(200)
+    val pixUrlLimpa = config.pixApiUrl.trim().take(500)
+    if (pixUrlLimpa.isNotEmpty() && !urlHttpValida(pixUrlLimpa)) {
+      return Result.failure(
+        IllegalArgumentException("A URL da API Pix deve começar com https:// ou http://.")
+      )
+    }
+    val diasGratisLimpo = config.diasGratisAposAtivacao.coerceIn(1, 365)
+    val precoPerfilLimpo = config.precoPerfilCentavos.coerceIn(0, 1_000_000)
+    val precoRenovacaoLimpo = config.precoRenovacaoCentavos.coerceIn(0, 1_000_000)
+    val ativadaEmFinal = if (config.cobrancaAtiva) {
+      config.cobrancaAtivadaEmMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+    } else {
+      0L
+    }
+
     val appCtx = ctx.applicationContext
     val docRef = firestoreDb(appCtx).collection(COLECAO_CONFIG).document(DOC_SISTEMA)
     var operacao = OperationType.WRITE
@@ -713,6 +766,13 @@ object PainelAdmin {
           "manutencaoAtiva" to config.manutencaoAtiva,
           "manutencaoMensagem" to mensagemLimpa,
           "tvAoVivoAtiva" to config.tvAoVivoAtiva,
+          "cobrancaAtiva" to config.cobrancaAtiva,
+          "cobrancaAtivadaEmMs" to ativadaEmFinal,
+          "diasGratisAposAtivacao" to diasGratisLimpo,
+          "precoPerfilCentavos" to precoPerfilLimpo,
+          "precoRenovacaoCentavos" to precoRenovacaoLimpo,
+          "chavePixManual" to chavePixLimpa,
+          "pixApiUrl" to pixUrlLimpa,
           "atualizadoPorUid" to uid,
           "createdAt" to FieldValue.serverTimestamp(),
           "updatedAt" to FieldValue.serverTimestamp()
@@ -724,6 +784,13 @@ object PainelAdmin {
           "manutencaoAtiva" to config.manutencaoAtiva,
           "manutencaoMensagem" to mensagemLimpa,
           "tvAoVivoAtiva" to config.tvAoVivoAtiva,
+          "cobrancaAtiva" to config.cobrancaAtiva,
+          "cobrancaAtivadaEmMs" to ativadaEmFinal,
+          "diasGratisAposAtivacao" to diasGratisLimpo,
+          "precoPerfilCentavos" to precoPerfilLimpo,
+          "precoRenovacaoCentavos" to precoRenovacaoLimpo,
+          "chavePixManual" to chavePixLimpa,
+          "pixApiUrl" to pixUrlLimpa,
           "atualizadoPorUid" to uid,
           "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -733,6 +800,12 @@ object PainelAdmin {
       Result.success(
         config.copy(
           manutencaoMensagem = mensagemLimpa,
+          cobrancaAtivadaEmMs = ativadaEmFinal,
+          diasGratisAposAtivacao = diasGratisLimpo,
+          precoPerfilCentavos = precoPerfilLimpo,
+          precoRenovacaoCentavos = precoRenovacaoLimpo,
+          chavePixManual = chavePixLimpa,
+          pixApiUrl = pixUrlLimpa,
           atualizadoEmMs = System.currentTimeMillis()
         )
       )

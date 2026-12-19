@@ -118,8 +118,9 @@ internal fun PontoAoVivoPulsante(
   Box(
     Modifier
       .size(tamanho)
+      .graphicsLayer { alpha = alphaPulso }
       .clip(CircleShape)
-      .background(cor.copy(alpha = alphaPulso))
+      .background(cor)
   )
 }
 

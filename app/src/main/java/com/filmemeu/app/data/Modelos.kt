@@ -125,7 +125,9 @@ data class Fonte(
   val nome: String? = null,
   val ehHls: Boolean = true,
   val idioma: String = "pt-br",
-  val idiomasEmbutidos: List<String> = emptyList()
+  val idiomasEmbutidos: List<String> = emptyList(),
+  val userAgent: String? = null,
+  val cookie: String? = null
 ) {
   val chave: String get() = chaveDe(tipo, id, temporada, episodio)
 

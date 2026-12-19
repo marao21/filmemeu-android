@@ -54,10 +54,19 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.ManageAccounts
+import androidx.compose.material.icons.rounded.MoreTime
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.filmemeu.app.data.AnuncioSistema
+import com.filmemeu.app.data.Conta
+import com.filmemeu.app.data.LicencaAcesso
 import com.filmemeu.app.data.PainelAdmin
 import com.filmemeu.app.data.ResumoPainelAdmin
 import com.filmemeu.app.data.SistemaConfig
+import com.filmemeu.app.data.StatusAcessoUsuario
 import com.filmemeu.app.data.UsuarioPainel
 import kotlinx.coroutines.launch
 
@@ -66,8 +75,10 @@ import kotlinx.coroutines.launch
 internal fun AbaAdminUsuarios(
   usuarios: List<UsuarioPainel>,
   resumo: ResumoPainelAdmin,
+  sistemaConfig: SistemaConfig,
   agoraMs: Long,
-  compacto: Boolean
+  compacto: Boolean,
+  aoGerenciarUsuario: (UsuarioPainel) -> Unit = {}
 ) {
   var filtro by remember { mutableStateOf("todos") }
   var busca by remember { mutableStateOf("") }
@@ -218,7 +229,12 @@ internal fun AbaAdminUsuarios(
     } else {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         filtrados.forEach { u ->
-          CardUsuarioAdmin(usuario = u, agoraMs = agoraMs)
+          CardUsuarioAdmin(
+            usuario = u,
+            sistemaConfig = sistemaConfig,
+            agoraMs = agoraMs,
+            aoGerenciar = { aoGerenciarUsuario(u) }
+          )
         }
       }
     }
@@ -762,7 +778,7 @@ internal fun AbaAdminSistema(
         escopo.launch {
           val res = PainelAdmin.salvarSistemaConfigAdmin(
             ctx = ctx,
-            config = SistemaConfig(
+            config = sistemaConfig.copy(
               manutencaoAtiva = manutencaoAtiva,
               manutencaoMensagem = manutencaoMensagem,
               tvAoVivoAtiva = tvAoVivoAtiva
@@ -814,8 +830,15 @@ private fun CardMetricaAdmin(
 @Composable
 private fun CardUsuarioAdmin(
   usuario: UsuarioPainel,
-  agoraMs: Long
+  sistemaConfig: SistemaConfig,
+  agoraMs: Long,
+  aoGerenciar: () -> Unit
 ) {
+  val ctx = LocalContext.current
+  val escopo = rememberCoroutineScope()
+  var atualizando by remember { mutableStateOf(false) }
+
+  val ehContaAdmin = usuario.email.trim().equals(Conta.EMAIL_ADMIN, ignoreCase = true)
   val online = usuario.estaOnlineAgora(agoraMs)
   val nome = usuario.displayName.ifBlank { usuario.email.substringBefore("@").ifBlank { "Usuário" } }
   val vistoEmTexto = remember(usuario.lastSeenMs, usuario.updatedAtMs, online, agoraMs) {
@@ -824,6 +847,23 @@ private fun CardUsuarioAdmin(
       online -> "Agora"
       ref <= 0L -> "Sem registro"
       else -> formatarTempoRelativo(agoraMs - ref)
+    }
+  }
+  val vencimentoMs = remember(usuario, sistemaConfig, ehContaAdmin) {
+    if (ehContaAdmin || !usuario.ativado) {
+      0L
+    } else {
+      LicencaAcesso.calcularVencimentoContaMs(
+        status = StatusAcessoUsuario(
+          ativado = usuario.ativado,
+          limitePerfis = usuario.limitePerfis,
+          incluiInfantil = usuario.incluiInfantil,
+          assinaturaAteMs = usuario.assinaturaAteMs,
+          vencimentoManual = usuario.vencimentoManual,
+          ehAdmin = false
+        ),
+        config = sistemaConfig
+      )
     }
   }
 
@@ -898,6 +938,130 @@ private fun CardUsuarioAdmin(
         EtiquetaInfoAdmin("Tela: ${usuario.telaAtual}", Color(0xFFE2E8F0))
       }
       EtiquetaInfoAdmin("Visto: $vistoEmTexto", Cor.muted)
+      if (ehContaAdmin) {
+        EtiquetaInfoAdmin("ADMINISTRADOR • Acesso vitalício (não vence)", Cor.mp4)
+      } else {
+        if (usuario.ativado) {
+          val txtPerfis = "${usuario.limitePerfis.coerceAtLeast(1)} perfil(is)" +
+            if (usuario.incluiInfantil) " + Infantil" else ""
+          EtiquetaInfoAdmin("Ativo • $txtPerfis", Cor.mp4)
+          if (vencimentoMs > 0L) {
+            val vencida = agoraMs > vencimentoMs
+            val faltaMs = vencimentoMs - agoraMs
+            val textoData = if (vencida || faltaMs < 48L * LicencaAcesso.UMA_HORA_MS) {
+              formatarDataHoraCurta(vencimentoMs)
+            } else {
+              formatarDataCurta(vencimentoMs)
+            }
+            EtiquetaInfoAdmin(
+              texto = if (vencida) "Vencido em $textoData" else "Vence em $textoData",
+              cor = if (vencida) Cor.danger else Color(0xFFBAE6FD)
+            )
+          } else if (usuario.vencimentoManual) {
+            EtiquetaInfoAdmin("Sem prazo (manual)", Color(0xFF93C5FD))
+          } else if (!sistemaConfig.cobrancaAtiva) {
+            EtiquetaInfoAdmin("Sem vencimento (Pix desligado)", Color(0xFF93C5FD))
+          }
+        } else {
+          EtiquetaInfoAdmin("Modo prévia (sem código)", Cor.warn)
+        }
+        if (usuario.aparelhoHash.isNotBlank()) {
+          EtiquetaInfoAdmin("Aparelho travado", Color(0xFFA78BFA))
+        }
+      }
+    }
+
+    if (!ehContaAdmin) {
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+      ) {
+        BotaoPequenoIcone(
+          texto = "Gerenciar conta",
+          icone = Icons.Rounded.ManageAccounts,
+          corTexto = Color.White,
+          habilitado = !atualizando,
+          tag = "admin_user_manage_${usuario.uid}"
+        ) { aoGerenciar() }
+
+        if (usuario.limitePerfis < 4) {
+          BotaoPequenoIcone(
+            texto = "+1 perfil",
+            icone = Icons.Rounded.PersonAdd,
+            corTexto = Cor.accent,
+            habilitado = !atualizando,
+            tag = "admin_user_add_profile_${usuario.uid}"
+          ) {
+            atualizando = true
+            escopo.launch {
+              val novoLim = (usuario.limitePerfis + 1).coerceIn(1, 4)
+              val res = LicencaAcesso.atualizarLicencaUsuarioAdmin(
+                ctx = ctx,
+                targetUid = usuario.uid,
+                ativado = true,
+                limitePerfis = novoLim,
+                incluiInfantil = usuario.incluiInfantil,
+                assinaturaAteMs = usuario.assinaturaAteMs
+              )
+              atualizando = false
+              val msg = if (res.isSuccess) "Liberado para $novoLim perfil(is)" else "Erro ao atualizar"
+              Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            }
+          }
+        }
+
+        if (sistemaConfig.cobrancaAtiva) {
+          BotaoPequenoIcone(
+            texto = "+1 mês",
+            icone = Icons.Rounded.MoreTime,
+            corTexto = Cor.mp4,
+            habilitado = !atualizando,
+            tag = "admin_user_add_30d_${usuario.uid}"
+          ) {
+            atualizando = true
+            escopo.launch {
+              val agora = System.currentTimeMillis()
+              val refAtual = maxOf(vencimentoMs, usuario.assinaturaAteMs)
+              val base = LicencaAcesso.calcularBaseRenovacaoMs(refAtual, agora)
+              val novoAte = LicencaAcesso.adicionarMesesCalendarioMs(base, 1)
+              val res = LicencaAcesso.atualizarLicencaUsuarioAdmin(
+                ctx = ctx,
+                targetUid = usuario.uid,
+                ativado = true,
+                limitePerfis = usuario.limitePerfis.coerceIn(1, 4),
+                incluiInfantil = usuario.incluiInfantil,
+                assinaturaAteMs = novoAte,
+                vencimentoManual = true
+              )
+              atualizando = false
+              val msg = if (res.isSuccess) "Renovado +1 mês até ${formatarDataCurta(novoAte)}" else "Erro ao renovar"
+              Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            }
+          }
+        }
+
+        if (usuario.aparelhoHash.isNotBlank()) {
+          BotaoPequenoIcone(
+            texto = "Desvincular aparelho",
+            icone = Icons.Rounded.LinkOff,
+            corTexto = Cor.warn,
+            habilitado = !atualizando,
+            tag = "admin_user_unlink_device_${usuario.uid}"
+          ) {
+            atualizando = true
+            escopo.launch {
+              val res = LicencaAcesso.desvincularAparelhoAdmin(ctx, usuario.uid, usuario.aparelhoHash)
+              atualizando = false
+              val msg = if (res.isSuccess) {
+                "Aparelho desvinculado! Outro e-mail já pode entrar nele."
+              } else {
+                res.exceptionOrNull()?.message ?: "Erro ao desvincular"
+              }
+              Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -998,7 +1162,7 @@ private fun CardAnuncioAdmin(
 }
 
 @Composable
-private fun EtiquetaInfoAdmin(texto: String, cor: Color) {
+internal fun EtiquetaInfoAdmin(texto: String, cor: Color) {
   Text(
     text = texto,
     color = cor,
@@ -1026,6 +1190,7 @@ internal fun ChipOpcaoAdmin(
   Box(
     Modifier
       .testTag(tag)
+      .minimumInteractiveComponentSize()
       .heightIn(min = 40.dp)
       .clip(raioPilula)
       .background(
@@ -1062,7 +1227,7 @@ internal fun ChipOpcaoAdmin(
 }
 
 @Composable
-private fun ToggleOpcaoAdmin(
+internal fun ToggleOpcaoAdmin(
   rotulo: String,
   ativo: Boolean,
   corAtivo: Color = Cor.accent,
@@ -1110,7 +1275,7 @@ private fun ToggleOpcaoAdmin(
 }
 
 @Composable
-private fun BotaoPequenoIcone(
+internal fun BotaoPequenoIcone(
   texto: String,
   icone: ImageVector,
   corTexto: Color = Color.White,
@@ -1126,7 +1291,8 @@ private fun BotaoPequenoIcone(
   Row(
     Modifier
       .testTag(tag)
-      .heightIn(min = 38.dp)
+      .minimumInteractiveComponentSize()
+      .heightIn(min = 40.dp)
       .clip(raio8)
       .background(if (destaque) Cor.line else Cor.bgSoft)
       .border(if (destaque) 1.5.dp else 1.dp, if (destaque) Color.White else Cor.lineSoft, raio8)

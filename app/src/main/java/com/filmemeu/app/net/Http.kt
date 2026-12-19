@@ -52,8 +52,8 @@ object Http {
       }
     )
     .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-    .connectTimeout(10, TimeUnit.SECONDS)
-    .readTimeout(15, TimeUnit.SECONDS)
+    .connectTimeout(6, TimeUnit.SECONDS)
+    .readTimeout(12, TimeUnit.SECONDS)
     .retryOnConnectionFailure(true)
     .followRedirects(true)
     .followSslRedirects(true)
@@ -61,10 +61,16 @@ object Http {
 
   /** Cliente rapido para testar espelhos de video sem travar em servidores lentos. */
   val clienteSonda: OkHttpClient = OkHttpClient.Builder()
+    .dispatcher(
+      Dispatcher().apply {
+        maxRequests = 24
+        maxRequestsPerHost = 8
+      }
+    )
     .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-    .connectTimeout(7, TimeUnit.SECONDS)
-    .readTimeout(10, TimeUnit.SECONDS)
-    .retryOnConnectionFailure(true)
+    .connectTimeout(5, TimeUnit.SECONDS)
+    .readTimeout(7, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(false)
     .followRedirects(true)
     .followSslRedirects(true)
     .build()
@@ -93,7 +99,11 @@ object Http {
   }
 
   /** Cabecalhos padrao de navegador para pedidos de video, playlists HLS e canais IPTV. */
-  fun cabecalhosVideo(referer: String?, userAgent: String? = null): Map<String, String> {
+  fun cabecalhosVideo(
+    referer: String?,
+    userAgent: String? = null,
+    cookie: String? = null
+  ): Map<String, String> {
     val m = LinkedHashMap<String, String>()
     m["User-Agent"] = sanitizarCabecalho(userAgent) ?: UA
     m["Accept"] = "*/*"
@@ -102,6 +112,10 @@ object Http {
     if (refLimpo != null) {
       m["Referer"] = refLimpo
       originDe(refLimpo)?.let { m["Origin"] = it }
+    }
+    val cookieLimpo = sanitizarCabecalho(cookie)
+    if (cookieLimpo != null) {
+      m["Cookie"] = cookieLimpo
     }
     return m
   }

@@ -215,31 +215,111 @@ object Conta {
     return "v$nome ($codigo)".take(30)
   }
 
+  private const val INTERVALO_SYNC_USUARIO_MS = 120_000L
+  private const val INTERVALO_MIN_PRESENCA_MESMA_TELA_MS = 180_000L
+  private const val INTERVALO_MIN_PRESENCA_TELA_DIFERENTE_MS = 45_000L
+
+  @Volatile private var uidDocConfirmado: String? = null
+  @Volatile private var ultimoSyncUsuarioMs: Long = 0L
+  @Volatile private var ultimoEnvioPresencaUid: String? = null
+  @Volatile private var ultimoEnvioPresencaMs: Long = 0L
+  @Volatile private var ultimoOnlinePresenca: Boolean? = null
+  @Volatile private var ultimaTelaPresenca: String? = null
+
+  internal fun deveEnviarPresenca(
+    mesmoUid: Boolean,
+    onlineAtual: Boolean,
+    onlineAnterior: Boolean?,
+    telaAtual: String?,
+    telaAnterior: String?,
+    ultimoEnvioMs: Long,
+    agoraMs: Long,
+    forcar: Boolean = false
+  ): Boolean {
+    if (forcar || !mesmoUid || onlineAnterior == null) return true
+    if (onlineAtual != onlineAnterior) return true
+    if (agoraMs < ultimoEnvioMs) return true
+    val decorrido = agoraMs - ultimoEnvioMs
+    val telaMudou = telaAtual != null && telaAtual != telaAnterior
+    return if (telaMudou) {
+      decorrido >= INTERVALO_MIN_PRESENCA_TELA_DIFERENTE_MS
+    } else {
+      decorrido >= INTERVALO_MIN_PRESENCA_MESMA_TELA_MS
+    }
+  }
+
   /**
    * Cria ou atualiza o documento raiz `/users/{uid}` preservando `createdAt` e gravando telemetria de presenca.
    */
   suspend fun sincronizarUsuarioNoFirestore(
     ctx: Context,
-    telaAtual: String = "Início"
+    telaAtual: String = "Início",
+    forcar: Boolean = false
   ) {
     val user = Firebase.auth.currentUser ?: return
     val uid = user.uid
+    val agoraMs = System.currentTimeMillis()
+    if (!forcar &&
+      uid == uidDocConfirmado &&
+      agoraMs >= ultimoSyncUsuarioMs &&
+      (agoraMs - ultimoSyncUsuarioMs) < INTERVALO_SYNC_USUARIO_MS
+    ) {
+      return
+    }
+
     val path = "users/$uid"
     val docRef = firestoreDb(ctx).collection("users").document(uid)
+
+    val displayName = user.displayName?.trim()?.take(100)
+    val emailLimpo = user.email?.trim()?.take(200)
+    val dispositivo = tipoDispositivo(ctx).take(30)
+    val modelo = modeloDispositivo().take(80)
+    val versaoApp = versaoAppResumo(ctx).take(30)
+    val telaLimpa = telaAtual.trim().ifEmpty { "Início" }.take(60)
+
+    val updates = buildMap<String, Any> {
+      if (!displayName.isNullOrEmpty()) put("displayName", displayName)
+      if (!emailLimpo.isNullOrEmpty()) put("email", emailLimpo)
+      put("online", true)
+      put("lastSeenMs", agoraMs)
+      put("dispositivo", dispositivo)
+      put("modelo", modelo)
+      put("versaoApp", versaoApp)
+      put("telaAtual", telaLimpa)
+      put("updatedAt", FieldValue.serverTimestamp())
+    }
+
+    if (uid == uidDocConfirmado) {
+      val atualizouDireto = try {
+        docRef.update(updates).await()
+        true
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+        if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
+          uidDocConfirmado = null
+          false
+        } else {
+          handleFirestoreError(e, OperationType.UPDATE, path)
+        }
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, path)
+      }
+      if (atualizouDireto) {
+        ultimoSyncUsuarioMs = agoraMs
+        ultimoEnvioPresencaUid = uid
+        ultimoEnvioPresencaMs = agoraMs
+        ultimoOnlinePresenca = true
+        ultimaTelaPresenca = telaLimpa
+        return
+      }
+    }
 
     val existente = try {
       docRef.get().await()
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.GET, path)
     }
-
-    val displayName = user.displayName?.trim()?.take(100)
-    val emailLimpo = user.email?.trim()?.take(200)
-    val agoraMs = System.currentTimeMillis()
-    val dispositivo = tipoDispositivo(ctx).take(30)
-    val modelo = modeloDispositivo().take(80)
-    val versaoApp = versaoAppResumo(ctx).take(30)
-    val telaLimpa = telaAtual.trim().ifEmpty { "Início" }.take(60)
 
     if (!existente.exists()) {
       val payload = buildMap<String, Any> {
@@ -261,23 +341,19 @@ object Conta {
         handleFirestoreError(e, OperationType.CREATE, path)
       }
     } else {
-      val updates = buildMap<String, Any> {
-        if (!displayName.isNullOrEmpty()) put("displayName", displayName)
-        if (!emailLimpo.isNullOrEmpty()) put("email", emailLimpo)
-        put("online", true)
-        put("lastSeenMs", agoraMs)
-        put("dispositivo", dispositivo)
-        put("modelo", modelo)
-        put("versaoApp", versaoApp)
-        put("telaAtual", telaLimpa)
-        put("updatedAt", FieldValue.serverTimestamp())
-      }
       try {
         docRef.update(updates).await()
       } catch (e: Exception) {
         handleFirestoreError(e, OperationType.UPDATE, path)
       }
     }
+
+    uidDocConfirmado = uid
+    ultimoSyncUsuarioMs = agoraMs
+    ultimoEnvioPresencaUid = uid
+    ultimoEnvioPresencaMs = agoraMs
+    ultimoOnlinePresenca = true
+    ultimaTelaPresenca = telaLimpa
   }
 
   /**
@@ -286,17 +362,32 @@ object Conta {
   suspend fun atualizarPresenca(
     ctx: Context,
     online: Boolean,
-    telaAtual: String? = null
+    telaAtual: String? = null,
+    forcar: Boolean = false
   ) {
     val user = Firebase.auth.currentUser ?: return
     val uid = user.uid
+    val agoraMs = System.currentTimeMillis()
+    val telaLimpa = telaAtual?.trim()?.takeIf { it.isNotEmpty() }?.take(60)
+    if (!deveEnviarPresenca(
+        mesmoUid = uid == ultimoEnvioPresencaUid,
+        onlineAtual = online,
+        onlineAnterior = ultimoOnlinePresenca,
+        telaAtual = telaLimpa,
+        telaAnterior = ultimaTelaPresenca,
+        ultimoEnvioMs = ultimoEnvioPresencaMs,
+        agoraMs = agoraMs,
+        forcar = forcar
+      )
+    ) {
+      return
+    }
+
     val path = "users/$uid"
     val docRef = firestoreDb(ctx).collection("users").document(uid)
-    val agoraMs = System.currentTimeMillis()
     val dispositivo = tipoDispositivo(ctx).take(30)
     val modelo = modeloDispositivo().take(80)
     val versaoApp = versaoAppResumo(ctx).take(30)
-    val telaLimpa = telaAtual?.trim()?.takeIf { it.isNotEmpty() }?.take(60)
 
     runCatching {
       val updates = buildMap<String, Any> {
@@ -309,10 +400,15 @@ object Conta {
         put("updatedAt", FieldValue.serverTimestamp())
       }
       docRef.update(updates).await()
+      uidDocConfirmado = uid
+      ultimoEnvioPresencaUid = uid
+      ultimoEnvioPresencaMs = agoraMs
+      ultimoOnlinePresenca = online
+      if (telaLimpa != null) ultimaTelaPresenca = telaLimpa
     }.onFailure {
       // Se o documento ainda nao existia ao tentar update (apenas quando ficar online), sincroniza do zero.
       if (online) {
-        runCatching { sincronizarUsuarioNoFirestore(ctx, telaLimpa ?: "Início") }
+        runCatching { sincronizarUsuarioNoFirestore(ctx, telaLimpa ?: "Início", forcar = true) }
       } else {
         Log.w("Auth", "Presence offline update skipped for $path", it)
       }
@@ -322,7 +418,13 @@ object Conta {
   suspend fun sairSuspenso(ctx: Context) {
     perfil = null
     withContext(NonCancellable) {
-      runCatching { atualizarPresenca(ctx, online = false, telaAtual = "Desconectado") }
+      runCatching { atualizarPresenca(ctx, online = false, telaAtual = "Desconectado", forcar = true) }
+      uidDocConfirmado = null
+      ultimoSyncUsuarioMs = 0L
+      ultimoEnvioPresencaUid = null
+      ultimoEnvioPresencaMs = 0L
+      ultimoOnlinePresenca = null
+      ultimaTelaPresenca = null
       try {
         CredentialManager.create(ctx).clearCredentialState(ClearCredentialStateRequest())
       } catch (e: Exception) {
@@ -370,49 +472,74 @@ object Conta {
   }
 
   /**
-   * Toda conta tem o perfil do dono e o perfil infantil por padrao.
+   * Garante o perfil principal e cria o perfil Infantil apenas quando liberado pela licenca (ou admin).
    */
-  suspend fun garantirPerfis(ctx: Context): List<Perfil> {
+  suspend fun garantirPerfis(
+    ctx: Context,
+    incluiInfantilLiberado: Boolean? = null
+  ): List<Perfil> {
     if (!entrou) return emptyList()
     val uid = usuarioId ?: return emptyList()
     runCatching { sincronizarUsuarioNoFirestore(ctx) }
 
+    val podeInfantil = ehAdmin || (incluiInfantilLiberado ?: LicencaAcesso.lerStatusAcesso(ctx).incluiInfantil)
     val lista = listarPerfis(ctx)
-    if (lista.isNotEmpty()) return lista
-
-    val nomeDono = (nomeUsuario ?: "Eu").trim().ifEmpty { "Eu" }.take(30)
     val db = firestoreDb(ctx)
     val perfisRef = db.collection("users").document(uid).collection("perfis")
 
-    val principal = mapOf(
-      "userId" to uid,
-      "nome" to nomeDono,
-      "infantil" to false,
-      "cor" to "#38bdf8",
-      "figura" to "sorriso",
-      "createdAt" to FieldValue.serverTimestamp(),
-      "updatedAt" to FieldValue.serverTimestamp()
-    )
-    val infantil = mapOf(
-      "userId" to uid,
-      "nome" to "Infantil",
-      "infantil" to true,
-      "cor" to "#f59e0b",
-      "figura" to "sorriso",
-      "createdAt" to FieldValue.serverTimestamp(),
-      "updatedAt" to FieldValue.serverTimestamp()
-    )
+    if (lista.isEmpty()) {
+      val nomeDono = (nomeUsuario ?: "Eu").trim().ifEmpty { "Eu" }.take(30)
+      val principal = mapOf(
+        "userId" to uid,
+        "nome" to nomeDono,
+        "infantil" to false,
+        "cor" to "#38bdf8",
+        "figura" to "sorriso",
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+      )
+      val infantil = mapOf(
+        "userId" to uid,
+        "nome" to "Infantil",
+        "infantil" to true,
+        "cor" to "#f59e0b",
+        "figura" to "sorriso",
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+      )
 
-    try {
-      db.runBatch { batch ->
-        batch.set(perfisRef.document("principal"), principal)
-        batch.set(perfisRef.document("infantil"), infantil)
-      }.await()
-    } catch (e: Exception) {
-      handleFirestoreError(e, OperationType.CREATE, "users/$uid/perfis")
+      try {
+        db.runBatch { batch ->
+          batch.set(perfisRef.document("principal"), principal)
+          if (podeInfantil) {
+            batch.set(perfisRef.document("infantil"), infantil)
+          }
+        }.await()
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "users/$uid/perfis")
+      }
+      return listarPerfis(ctx)
     }
 
-    return listarPerfis(ctx)
+    if (podeInfantil && lista.none { it.infantil }) {
+      val infantil = mapOf(
+        "userId" to uid,
+        "nome" to "Infantil",
+        "infantil" to true,
+        "cor" to "#f59e0b",
+        "figura" to "sorriso",
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+      )
+      try {
+        perfisRef.document("infantil").set(infantil).await()
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "users/$uid/perfis/infantil")
+      }
+      return listarPerfis(ctx)
+    }
+
+    return lista
   }
 
   suspend fun salvarPerfil(ctx: Context, id: String?, nome: String, cor: String, figura: String) {
@@ -424,6 +551,13 @@ object Conta {
     val perfisRef = firestoreDb(ctx).collection("users").document(uid).collection("perfis")
 
     if (id == null) {
+      if (!ehAdmin) {
+        val status = LicencaAcesso.lerStatusAcesso(ctx)
+        val atuais = listarPerfis(ctx)
+        if (!LicencaAcesso.podeCriarPerfilAdulto(atuais, status)) {
+          throw IllegalStateException("Limite de perfis atingido. Ative um novo código para liberar mais perfis.")
+        }
+      }
       val docRef = perfisRef.document()
       val payload = mapOf(
         "userId" to uid,

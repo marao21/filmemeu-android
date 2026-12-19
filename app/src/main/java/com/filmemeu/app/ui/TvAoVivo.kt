@@ -100,7 +100,9 @@ fun TelaTvAoVivo(
   ativo: Boolean,
   aoSubirParaCabecalho: () -> Unit,
   aoRegistrarFocarPrimeiroItem: ((() -> Unit)?) -> Unit = {},
-  anuncioTv: AnuncioSistema? = null
+  anuncioTv: AnuncioSistema? = null,
+  acessoLiberado: Boolean = true,
+  aoBloquearReproducao: () -> Unit = {}
 ) {
   val ctx = LocalContext.current
   val escopo = rememberCoroutineScope()
@@ -253,6 +255,10 @@ fun TelaTvAoVivo(
     Iptv.canalEhFavorito(canal, favoritosEstado)
 
   fun abrirCanal(canal: CanalTv) {
+    if (!acessoLiberado) {
+      aoBloquearReproducao()
+      return
+    }
     val nomeLista = fonteAtiva?.rotulo ?: "TV ao Vivo"
     val fila = if (canaisFiltrados.any { it.url == canal.url || it.id == canal.id }) {
       canaisFiltrados
@@ -311,6 +317,7 @@ fun TelaTvAoVivo(
         haListasOcultas = haListasOcultas,
         ativo = ativo && !mostrarGerenciarListas,
         compacto = compacto,
+        acessoLiberado = acessoLiberado,
         canalEhFavorito = ::canalEhFavorito,
         aoSelecionarFonte = { fonte ->
           if (fonteAtiva?.chave != fonte.chave) {

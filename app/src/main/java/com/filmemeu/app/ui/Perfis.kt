@@ -67,7 +67,10 @@ import coil.compose.AsyncImage
 import com.filmemeu.app.R
 import com.filmemeu.app.data.Conta
 import com.filmemeu.app.data.Item
+import com.filmemeu.app.data.LicencaAcesso
 import com.filmemeu.app.data.Perfil
+import com.filmemeu.app.data.SistemaConfig
+import com.filmemeu.app.data.StatusAcessoUsuario
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
 import kotlinx.coroutines.delay
@@ -99,10 +102,13 @@ private val CALHA_DO_LAPIS = 52.dp
 @Composable
 fun TelaPerfis(
   visivel: Boolean = true,
+  statusAcesso: StatusAcessoUsuario = StatusAcessoUsuario(ehAdmin = Conta.ehAdmin, carregado = true),
+  sistemaConfig: SistemaConfig = SistemaConfig(),
   aoRegistrarRecuperarFoco: (() -> Unit) -> Unit = {},
   aoMudarCarregamento: (Boolean) -> Unit = {},
   aoEscolher: (Perfil) -> Unit,
   aoSair: () -> Unit,
+  aoAbrirAtivacao: () -> Unit = {},
   aoAbrirAtualizacao: (() -> Unit)? = null
 ) {
   val ctx = LocalContext.current
@@ -119,6 +125,8 @@ fun TelaPerfis(
 
   var editando by remember { mutableStateOf<Perfil?>(null) }
   var criandoNovo by remember { mutableStateOf(false) }
+  var mostrandoModalUpgrade by remember { mutableStateOf(false) }
+  var mostrandoModalRenovacao by remember { mutableStateOf(false) }
 
   // As capas ao fundo.
   var capas by remember { mutableStateOf<List<Item>>(emptyList()) }
@@ -127,7 +135,9 @@ fun TelaPerfis(
   suspend fun recarregar() {
     carregando = true
     try {
-      val carregados = withTimeoutOrNull(8000L) { Conta.garantirPerfis(ctx) }
+      val carregados = withTimeoutOrNull(8000L) {
+        Conta.garantirPerfis(ctx, statusAcesso.incluiInfantil)
+      }
       if (carregados != null) {
         lista = carregados
         recado = if (lista.isEmpty()) "Não achamos nenhum perfil nesta conta." else null
@@ -140,13 +150,14 @@ fun TelaPerfis(
     carregando = false
   }
 
+  LaunchedEffect(statusAcesso.incluiInfantil, statusAcesso.limitePerfis, statusAcesso.ativado) {
+    recarregar()
+  }
+
   LaunchedEffect(Unit) {
-    launch { recarregar() }
-    launch {
-      try {
-        capas = Tmdb.lancamentos(Tipo.FILME).filter { it.fundo != null }.take(8)
-      } catch (_: Exception) {
-      }
+    try {
+      capas = Tmdb.lancamentos(Tipo.FILME).filter { it.fundo != null }.take(8)
+    } catch (_: Exception) {
     }
   }
 
@@ -161,20 +172,29 @@ fun TelaPerfis(
   }
 
   val ehTv = rememberEhTv()
-  val emEdicao = editando != null || criandoNovo
-  val focosPerfis = remember(lista.size) { List(lista.size) { FocusRequester() } }
+  val modoPreviaSemCodigo = !Conta.ehAdmin && statusAcesso.carregado &&
+    (!statusAcesso.ativado || statusAcesso.limitePerfis <= 0)
+  val listaVisivel = remember(lista, statusAcesso, modoPreviaSemCodigo) {
+    if (modoPreviaSemCodigo) {
+      listOfNotNull(lista.firstOrNull { !it.infantil } ?: lista.firstOrNull())
+    } else {
+      LicencaAcesso.filtrarPerfisVisiveis(lista, statusAcesso)
+    }
+  }
+  val emEdicao = editando != null || criandoNovo || mostrandoModalUpgrade || mostrandoModalRenovacao
+  val focosPerfis = remember(listaVisivel.size) { List(listaVisivel.size) { FocusRequester() } }
   var perfisTemFoco by remember { mutableStateOf(false) }
 
   fun focarPerfilPadrao() {
-    if (lista.isEmpty() || focosPerfis.isEmpty()) return
-    val idx = lista.indexOfFirst { it.id == Conta.perfil?.id }.takeIf { it >= 0 } ?: 0
+    if (listaVisivel.isEmpty() || focosPerfis.isEmpty()) return
+    val idx = listaVisivel.indexOfFirst { it.id == Conta.perfil?.id }.takeIf { it >= 0 } ?: 0
     if (idx < focosPerfis.size) {
       runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
       runCatching { focosPerfis[idx].requestFocus() }
     }
   }
 
-  LaunchedEffect(lista.size, emEdicao, visivel) {
+  LaunchedEffect(listaVisivel.size, emEdicao, visivel) {
     aoRegistrarRecuperarFoco {
       if (!emEdicao && visivel) {
         focarPerfilPadrao()
@@ -182,8 +202,8 @@ fun TelaPerfis(
     }
   }
 
-  LaunchedEffect(lista.size, carregando, emEdicao, visivel, ehTv) {
-    if (!carregando && !emEdicao && visivel && ehTv && lista.isNotEmpty()) {
+  LaunchedEffect(listaVisivel.size, carregando, emEdicao, visivel, ehTv) {
+    if (!carregando && !emEdicao && visivel && ehTv && listaVisivel.isNotEmpty()) {
       runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
       repeat(6) {
         if (!perfisTemFoco) {
@@ -197,6 +217,8 @@ fun TelaPerfis(
   BackHandler(enabled = emEdicao) {
     editando = null
     criandoNovo = false
+    mostrandoModalUpgrade = false
+    mostrandoModalRenovacao = false
   }
 
   BoxWithConstraints(
@@ -316,9 +338,51 @@ fun TelaPerfis(
       NomeMovFlix(tamanho = if (retrato) 28 else 34)
       Vao(16)
 
-      if (!emEdicao) {
+      if (editando == null && !criandoNovo) {
         Text("Quem vai assistir?", color = Cor.text, fontSize = if (retrato) 22.sp else 25.sp, fontWeight = FontWeight.Bold)
-        Vao(22)
+        val agoraPerfisMs = System.currentTimeMillis()
+        val vencimentoPerfisMs = if (!Conta.ehAdmin && statusAcesso.ativado) {
+          LicencaAcesso.calcularVencimentoContaMs(statusAcesso, sistemaConfig)
+        } else {
+          0L
+        }
+        val tempoVencidoPerfis = vencimentoPerfisMs > 0L && agoraPerfisMs > vencimentoPerfisMs
+
+        if (!Conta.ehAdmin && statusAcesso.ativado) {
+          Vao(6)
+          val telasMax = LicencaAcesso.calcularTelasSimultaneas(statusAcesso.limitePerfis, false)
+          val diasRest = LicencaAcesso.diasRestantesGratisOuPlano(statusAcesso, sistemaConfig, agoraPerfisMs)
+          val diasAviso = LicencaAcesso.precisaAvisoVencimento3Dias(statusAcesso, sistemaConfig, agoraPerfisMs)
+          val resumo = buildString {
+            append("${statusAcesso.limitePerfis.coerceAtLeast(1)} perfil(is) • $telasMax tela(s) simultânea(s)")
+            if (tempoVencidoPerfis) {
+              append(" • expirado em ${formatarDataHoraCurta(vencimentoPerfisMs)}")
+            } else if (vencimentoPerfisMs > 0L) {
+              val faltaMs = vencimentoPerfisMs - agoraPerfisMs
+              val detalheDia = when {
+                faltaMs < 48L * LicencaAcesso.UMA_HORA_MS ->
+                  "${LicencaAcesso.formatarTempoRestanteCurto(vencimentoPerfisMs, agoraPerfisMs)} (até ${formatarDataHoraCurta(vencimentoPerfisMs)})"
+                diasRest == 0 -> "vence hoje (${formatarDataCurta(vencimentoPerfisMs)})"
+                diasRest == 1 -> "vence amanhã (${formatarDataCurta(vencimentoPerfisMs)})"
+                diasRest != null -> "$diasRest dia(s) restante(s) • vence em ${formatarDataCurta(vencimentoPerfisMs)}"
+                else -> "vence em ${formatarDataCurta(vencimentoPerfisMs)}"
+              }
+              append(" • $detalheDia")
+            }
+          }
+          Text(resumo, color = if (tempoVencidoPerfis) Cor.danger else Cor.muted, fontSize = 12.5.sp)
+          if (diasAviso != null && vencimentoPerfisMs > 0L) {
+            Vao(12)
+            FaixaAvisoVencimentoPlano(
+              diasRestantes = diasAviso,
+              dataVencimentoTexto = formatarDataCurta(vencimentoPerfisMs),
+              compacto = retrato,
+              modifier = Modifier.widthIn(max = 560.dp),
+              aoRenovar = { mostrandoModalRenovacao = true }
+            )
+          }
+        }
+        Vao(20)
 
         if (recado != null) {
           Text(recado!!, color = Cor.danger, fontSize = 13.sp)
@@ -334,11 +398,11 @@ fun TelaPerfis(
 
         val contaConectada = Conta.entrou
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          lista.forEachIndexed { idx, p ->
+          listaVisivel.forEachIndexed { idx, p ->
             UmPerfil(
               p = p,
               calhaLapis = calhaLapis,
-              podeEditar = contaConectada,
+              podeEditar = contaConectada && !modoPreviaSemCodigo,
               sempreMostrarNome = sempreMostrarNome,
               focoPrincipal = focosPerfis.getOrNull(idx),
               aoTocar = { aoEscolher(p) },
@@ -346,21 +410,48 @@ fun TelaPerfis(
             )
           }
 
-          if (contaConectada && lista.count { !it.infantil } < 3) {
+          val maxAdultosUi = if (Conta.ehAdmin) 10 else 4
+          if (contaConectada && listaVisivel.count { !it.infantil } < maxAdultosUi) {
             NovoPerfil(
               calhaLapis = calhaLapis,
               sempreMostrarNome = sempreMostrarNome
-            ) { criandoNovo = true }
+            ) {
+              if (modoPreviaSemCodigo || tempoVencidoPerfis) {
+                aoAbrirAtivacao()
+              } else if (LicencaAcesso.podeCriarPerfilAdulto(listaVisivel, statusAcesso)) {
+                criandoNovo = true
+              } else {
+                mostrandoModalUpgrade = true
+              }
+            }
           }
         }
 
         Vao(20)
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(20.dp)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(20.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           BotaoTexto("Sair da conta", tamanho = 14) {
             aoSair()
+          }
+          if (!Conta.ehAdmin && (modoPreviaSemCodigo || tempoVencidoPerfis)) {
+            BotaoTexto(
+              if (tempoVencidoPerfis) "Ativar / Renovar" else "Ativar código",
+              tamanho = 14,
+              modifier = Modifier.testTag("activate_code_profiles_button")
+            ) {
+              aoAbrirAtivacao()
+            }
+          }
+          if (!Conta.ehAdmin && statusAcesso.ativado && !tempoVencidoPerfis && sistemaConfig.cobrancaAtiva) {
+            BotaoTexto(
+              "Renovar plano",
+              tamanho = 14,
+              modifier = Modifier.testTag("renew_plan_profiles_button")
+            ) {
+              mostrandoModalRenovacao = true
+            }
           }
           if (Conta.ehAdmin && !ehTv && aoAbrirAtualizacao != null) {
             BotaoTexto(
@@ -380,8 +471,8 @@ fun TelaPerfis(
             escopo.launch {
               try {
                 Conta.salvarPerfil(ctx, editando?.id, nome, cor, figura)
-              } catch (_: Exception) {
-                recado = "Nao deu para salvar o perfil."
+              } catch (e: Exception) {
+                recado = e.message ?: "Não deu para salvar o perfil."
               }
               editando = null
               criandoNovo = false
@@ -405,6 +496,23 @@ fun TelaPerfis(
           aoCancelar = { editando = null; criandoNovo = false }
         )
       }
+    }
+
+    if (mostrandoModalUpgrade || mostrandoModalRenovacao) {
+      ModalLiberarPerfilOuPix(
+        statusAcesso = statusAcesso,
+        sistemaConfig = sistemaConfig,
+        modoRenovacao = mostrandoModalRenovacao,
+        aoLiberou = {
+          mostrandoModalUpgrade = false
+          mostrandoModalRenovacao = false
+          escopo.launch { recarregar() }
+        },
+        aoFechar = {
+          mostrandoModalUpgrade = false
+          mostrandoModalRenovacao = false
+        }
+      )
     }
   }
 }

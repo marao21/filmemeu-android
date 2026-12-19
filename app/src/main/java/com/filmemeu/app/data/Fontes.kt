@@ -32,6 +32,14 @@ object Fontes {
   private const val ORIGEM = "https://playerflix.ink"
   private const val WATCHPLAY_BASE = "https://v2.watchplay.shop"
   private const val VIP_BASE = "https://embedplayer2.xyz"
+  const val DURACAO_MINIMA_FILME_SEG = 30 * 60 // 30 minutos (bloqueia trailers em filmes)
+  const val DURACAO_MAXIMA_FILME_SEG = 6 * 3600 // 6 horas (bloqueia videos decoy de 10:00:00 / tela preta)
+
+  fun duracaoMinimaPara(tipo: Tipo): Int =
+    if (tipo == Tipo.FILME) DURACAO_MINIMA_FILME_SEG else 0
+
+  fun duracaoMaximaPara(tipo: Tipo): Int =
+    if (tipo == Tipo.FILME) DURACAO_MAXIMA_FILME_SEG else 0
 
   /** O endereco da pagina do player, que a origem usa para liberar. */
   private fun refererDaOrigem(tipo: Tipo, id: Int, temporada: Int, episodio: Int): String =
@@ -120,15 +128,91 @@ object Fontes {
     id: Int,
     temporada: Int = 1,
     episodio: Int = 1,
-    ignorarUrl: String? = null
+    ignorarUrl: String? = null,
+    aoEncontrar: suspend (List<Fonte>) -> Unit = {}
   ): List<Fonte> = buscarFontes(
     tipo = tipo,
     id = id,
     temporada = temporada,
     episodio = episodio,
     ignorarUrl = ignorarUrl,
-    pararNaPrimeira = false
+    pararNaPrimeira = false,
+    aoEncontrar = aoEncontrar
   )
+
+  suspend fun procurarMegaEmbed(
+    tipo: Tipo,
+    id: Int,
+    temporada: Int = 1,
+    episodio: Int = 1,
+    ignorarUrl: String? = null,
+    preferirLegendado: Boolean = false
+  ): Fonte? {
+    val ctx = com.filmemeu.app.MovFlixApp.instancia ?: return null
+    return MegaEmbedNativo.extrair(
+      ctx = ctx,
+      tipo = tipo,
+      id = id,
+      temporada = temporada,
+      episodio = episodio,
+      ignorarUrl = ignorarUrl,
+      preferirLegendado = preferirLegendado
+    )
+  }
+
+  suspend fun procurarMegaEmbedTodas(
+    tipo: Tipo,
+    id: Int,
+    temporada: Int = 1,
+    episodio: Int = 1,
+    ignorarUrl: String? = null
+  ): List<Fonte> {
+    val ctx = com.filmemeu.app.MovFlixApp.instancia ?: return emptyList()
+    return MegaEmbedNativo.extrairTodas(
+      ctx = ctx,
+      tipo = tipo,
+      id = id,
+      temporada = temporada,
+      episodio = episodio,
+      ignorarUrl = ignorarUrl
+    )
+  }
+
+  suspend fun procurarVidy(
+    tipo: Tipo,
+    id: Int,
+    temporada: Int = 1,
+    episodio: Int = 1,
+    ignorarUrl: String? = null
+  ): Fonte? {
+    val ctx = com.filmemeu.app.MovFlixApp.instancia ?: return null
+    return VidyNativo.extrair(
+      ctx = ctx,
+      tipo = tipo,
+      id = id,
+      temporada = temporada,
+      episodio = episodio,
+      ignorarUrl = ignorarUrl
+    )
+  }
+
+  suspend fun procurarVidyTodas(
+    tipo: Tipo,
+    id: Int,
+    temporada: Int = 1,
+    episodio: Int = 1,
+    ignorarUrl: String? = null
+  ): List<Fonte> {
+    val ctx = com.filmemeu.app.MovFlixApp.instancia ?: return emptyList()
+    return VidyNativo.extrairTodas(
+      ctx = ctx,
+      tipo = tipo,
+      id = id,
+      temporada = temporada,
+      episodio = episodio,
+      ignorarUrl = ignorarUrl
+    )
+  }
 
   private suspend fun buscarFontes(
     tipo: Tipo,
@@ -136,16 +220,19 @@ object Fontes {
     temporada: Int,
     episodio: Int,
     ignorarUrl: String?,
-    pararNaPrimeira: Boolean
+    pararNaPrimeira: Boolean,
+    aoEncontrar: suspend (List<Fonte>) -> Unit = {}
   ): List<Fonte> = coroutineScope {
     val referer = refererDaOrigem(tipo, id, temporada, episodio)
     val urlWpDireta = urlWatchPlayDireta(tipo, id, temporada, episodio)
 
+    val tentativas = if (pararNaPrimeira) 1 else 2
+
     val opcoesDeferred = async {
-      tentar(2) { listar(tipo, id, temporada, episodio, referer) }.orEmpty()
+      tentar(tentativas) { listar(tipo, id, temporada, episodio, referer) }.orEmpty()
     }
     val watchPlayDiretoDeferred = async {
-      tentar(2) { doWatchPlay(urlWpDireta, idiomaPadrao = "pt-br") }.orEmpty()
+      tentar(tentativas) { doWatchPlay(urlWpDireta, idiomaPadrao = "pt-br") }.orEmpty()
     }
 
     val encontradas = ArrayList<Fonte>()
@@ -156,12 +243,30 @@ object Fontes {
       idiomaFallback: String,
       candidatos: List<Achado>
     ): Boolean {
+      val idiomasColetados = HashSet<String>()
       for (saida in candidatos) {
         if (!ignorarUrl.isNullOrBlank() && saida.url == ignorarUrl) continue
+        val idiomaPrevio = saida.idioma.ifBlank { idiomaFallback }.ifBlank { "pt-br" }
+        val chavePrevia = if (idiomaPrevio.startsWith("pt", ignoreCase = true)) {
+          "pt"
+        } else {
+          "alt_${idiomaPrevio.lowercase()}"
+        }
+        if (!pararNaPrimeira && chavePrevia in idiomasColetados) continue
         if (!testados.add(saida.url)) continue
-        val ver = verificar(saida.url, saida.referer)
+        val ver = verificar(
+          url = saida.url,
+          referer = saida.referer,
+          duracaoMinimaSegundos = duracaoMinimaPara(tipo),
+          duracaoMaximaSegundos = duracaoMaximaPara(tipo)
+        )
         if (ver is ResultadoVerificacao.Valida) {
-          val idiomaFinal = saida.idioma.ifBlank { idiomaFallback }.ifBlank { "pt-br" }
+          val idiomaFinal = idiomaPrevio
+          val chaveFinal = if (idiomaFinal.startsWith("pt", ignoreCase = true)) {
+            "pt"
+          } else {
+            "alt_${idiomaFinal.lowercase()}"
+          }
           val f = Fonte(
             tipo = tipo,
             id = id,
@@ -174,12 +279,25 @@ object Fontes {
             idioma = idiomaFinal,
             idiomasEmbutidos = ver.idiomasHls
           )
-          encontradas.add(f)
-          if (pararNaPrimeira) return true
-          break // Ja temos uma URL validada deste servidor/idioma; evita duplicar qualidades do mesmo mirror.
+          if (pararNaPrimeira) {
+            encontradas.add(f)
+            return true
+          }
+          if (idiomasColetados.add(chaveFinal)) {
+            encontradas.add(f)
+          }
         }
       }
       return false
+    }
+
+    // No inicio rapido (pararNaPrimeira), testa imediatamente o WatchPlay direto sem bloquear na origem.
+    if (pararNaPrimeira) {
+      val diretos = watchPlayDiretoDeferred.await()
+      if (validarEColetar("WatchPlay", "pt-br", diretos)) {
+        opcoesDeferred.cancel()
+        return@coroutineScope encontradas
+      }
     }
 
     val opcoes = opcoesDeferred.await()
@@ -190,7 +308,7 @@ object Fontes {
       val candidatos = if (mesmoCaminhoWatchPlay(opcao.embed, urlWpDireta)) {
         watchPlayDiretoDeferred.await()
       } else {
-        tentar(2) {
+        tentar(tentativas) {
           doWatchPlay(opcao.embed, idiomaPadrao = normalizarIdioma(opcao.idioma))
         }.orEmpty()
       }
@@ -202,8 +320,8 @@ object Fontes {
       if (encerrou) return@coroutineScope encontradas
     }
 
-    if (validarEColetar("WatchPlay", "pt-br", watchPlayDiretoDeferred.await())) {
-      return@coroutineScope encontradas
+    if (!pararNaPrimeira) {
+      validarEColetar("WatchPlay", "pt-br", watchPlayDiretoDeferred.await())
     }
 
     // 2) Demais servidores listados pela origem (priorizando audio em portugues,
@@ -223,6 +341,15 @@ object Fontes {
           return@coroutineScope encontradas
         }
       }
+      // 3) Fallback nativo via MegaEmbed (mgeb.space dublado / nhdapi legendado) e Vidy.st.
+      val mega = procurarMegaEmbed(tipo, id, temporada, episodio, ignorarUrl)
+      if (mega != null) {
+        encontradas.add(mega)
+      } else {
+        procurarVidy(tipo, id, temporada, episodio, ignorarUrl)?.let { vidyFonte ->
+          encontradas.add(vidyFonte)
+        }
+      }
     } else {
       val lotes = ordenadas.map { opcao ->
         async {
@@ -233,12 +360,41 @@ object Fontes {
       for ((opcao, candidatos) in lotes) {
         validarEColetar(nomeLimpo(opcao), normalizarIdioma(opcao.idioma), candidatos)
       }
+      if (encontradas.isNotEmpty()) {
+        aoEncontrar(ordenarFontesPrioridade(encontradas.toList()))
+      }
+      val temPortuguesInicial = possuiPortugues(encontradas)
+      val temInglesInicial = possuiInglesOuOriginal(encontradas)
+      if (encontradas.isEmpty() || !temPortuguesInicial || !temInglesInicial) {
+        // Completa idiomas ausentes (PT ou Ingles/Original) passando primeiro pelo MegaEmbed.
+        var adicionouMega = false
+        procurarMegaEmbedTodas(tipo, id, temporada, episodio, ignorarUrl).forEach { mega ->
+          if (encontradas.none { it.url == mega.url }) {
+            encontradas.add(mega)
+            adicionouMega = true
+          }
+        }
+        if (adicionouMega) {
+          aoEncontrar(ordenarFontesPrioridade(encontradas.toList()))
+        }
+      }
+      val temPortuguesAposMega = possuiPortugues(encontradas)
+      val temInglesAposMega = possuiInglesOuOriginal(encontradas)
+      if (encontradas.isEmpty() || !temPortuguesAposMega || !temInglesAposMega) {
+        var adicionouVidy = false
+        procurarVidyTodas(tipo, id, temporada, episodio, ignorarUrl).forEach { vidyFonte ->
+          if (encontradas.none { it.url == vidyFonte.url }) {
+            encontradas.add(vidyFonte)
+            adicionouVidy = true
+          }
+        }
+        if (adicionouVidy) {
+          aoEncontrar(ordenarFontesPrioridade(encontradas.toList()))
+        }
+      }
     }
 
-    encontradas.sortedWith(
-      compareBy<Fonte> { prioridadeIdioma(it.idioma) }
-        .thenBy { if (it.nome.equals("WatchPlay", ignoreCase = true)) 0 else 1 }
-    )
+    ordenarFontesPrioridade(encontradas)
   }
 
   private suspend fun extrairCandidatosServidor(opcao: Opcao): List<Achado> = try {
@@ -298,6 +454,20 @@ object Fontes {
       o.embed.contains("odnoklassniki.ru/videoembed", ignoreCase = true) ||
       o.nome.contains("ok.ru", ignoreCase = true)
 
+  internal fun possuiPortugues(lista: List<Fonte>): Boolean = lista.any {
+    it.idioma.trim().lowercase().startsWith("pt") ||
+      it.idiomasEmbutidos.any { l -> l.trim().lowercase().startsWith("pt") }
+  }
+
+  internal fun possuiInglesOuOriginal(lista: List<Fonte>): Boolean = lista.any {
+    val n = it.idioma.trim().lowercase()
+    n.startsWith("en") || n.contains("orig") || n.contains("leg") ||
+      it.idiomasEmbutidos.any { l ->
+        val ln = l.trim().lowercase()
+        ln.startsWith("en") || ln.contains("orig") || ln.contains("leg")
+      }
+  }
+
   private fun prioridadeIdioma(idioma: String): Int {
     val norm = idioma.trim().lowercase()
     return when {
@@ -306,6 +476,22 @@ object Fontes {
       else -> 2
     }
   }
+
+  internal fun prioridadeNomeServidor(nome: String?): Int = when {
+    nome.equals("WatchPlay", ignoreCase = true) -> 0
+    nome.equals("OK.ru", ignoreCase = true) -> 1
+    nome.equals("VIP Player", ignoreCase = true) -> 1
+    nome.equals("Blogger", ignoreCase = true) -> 1
+    nome.equals("MegaEmbed", ignoreCase = true) -> 2
+    nome.equals("Vidy", ignoreCase = true) -> 4
+    else -> 3
+  }
+
+  internal fun ordenarFontesPrioridade(fontes: List<Fonte>): List<Fonte> =
+    fontes.sortedWith(
+      compareBy<Fonte> { prioridadeIdioma(it.idioma) }
+        .thenBy { prioridadeNomeServidor(it.nome) }
+    )
 
   private fun prioridadeServidor(o: Opcao): Int = when {
     ehVipPlayer(o) -> 0
@@ -582,13 +768,16 @@ object Fontes {
     referer: String?,
     profundidade: Int = 0,
     userAgent: String? = null,
+    cookie: String? = null,
     verificarSegmentoHls: Boolean = false,
-    permitirFallbackUa: Boolean = false
+    permitirFallbackUa: Boolean = false,
+    duracaoMinimaSegundos: Int = 0,
+    duracaoMaximaSegundos: Int = 0
   ): ResultadoVerificacao = withContext(Dispatchers.IO) {
     if (profundidade > 2) return@withContext ResultadoVerificacao.Invalida("Redirecionamento excessivo")
     try {
       val b = Request.Builder().url(url)
-      Http.cabecalhosVideo(referer, userAgent).forEach { (k, v) -> b.header(k, v) }
+      Http.cabecalhosVideo(referer, userAgent, cookie).forEach { (k, v) -> b.header(k, v) }
 
       Http.clienteSonda.newCall(b.build()).execute().use { r ->
         if (!r.isSuccessful) {
@@ -602,8 +791,11 @@ object Fontes {
               referer = referer,
               profundidade = 0,
               userAgent = UA_IPTV_FALLBACK,
+              cookie = cookie,
               verificarSegmentoHls = verificarSegmentoHls,
-              permitirFallbackUa = false
+              permitirFallbackUa = false,
+              duracaoMinimaSegundos = duracaoMinimaSegundos,
+              duracaoMaximaSegundos = duracaoMaximaSegundos
             )
           }
           return@use ResultadoVerificacao.Invalida("servidor respondeu HTTP ${r.code}")
@@ -626,21 +818,25 @@ object Fontes {
           .trimStart()
 
         if (inicio.startsWith("#EXTM3U")) {
-          val textoPlaylist = r.peekBody(32_768).string().trimStart('\uFEFF')
+          val tamanhoLeitura = if (duracaoMinimaSegundos > 0 || duracaoMaximaSegundos > 0) 131_072L else 32_768L
+          val textoPlaylist = r.peekBody(tamanhoLeitura).string().trimStart('\uFEFF')
           var idiomasHls: List<String> = emptyList()
           var uaFinal = userAgent
           if (profundidade == 0) {
             idiomasHls = extrairIdiomasAudioHls(textoPlaylist)
             val variante = primeiraVarianteHls(textoPlaylist)
-            if (variante != null) {
+            if (variante != null && (verificarSegmentoHls || duracaoMinimaSegundos > 0 || duracaoMaximaSegundos > 0)) {
               val urlVariante = r.request.url.resolve(variante)?.toString() ?: variante
               val verVariante = verificar(
                 url = urlVariante,
                 referer = referer,
                 profundidade = profundidade + 1,
                 userAgent = userAgent,
+                cookie = cookie,
                 verificarSegmentoHls = verificarSegmentoHls,
-                permitirFallbackUa = false
+                permitirFallbackUa = false,
+                duracaoMinimaSegundos = duracaoMinimaSegundos,
+                duracaoMaximaSegundos = duracaoMaximaSegundos
               )
               if (verVariante !is ResultadoVerificacao.Valida || !verVariante.ehHls) {
                 val motivo = (verVariante as? ResultadoVerificacao.Invalida)?.motivo
@@ -648,23 +844,43 @@ object Fontes {
                 return@use ResultadoVerificacao.Invalida(motivo)
               }
               uaFinal = verVariante.userAgentFinal ?: userAgent
-            } else if (verificarSegmentoHls) {
-              val seg = primeiroSegmentoHls(textoPlaylist)
-              if (seg != null) {
-                val urlSeg = r.request.url.resolve(seg)?.toString() ?: seg
-                val erroSeg = verificarDisponibilidadeSegmento(urlSeg, referer, userAgent)
-                if (erroSeg != null) {
-                  return@use ResultadoVerificacao.Invalida(erroSeg)
+            } else if (variante == null) {
+              val motivoDur = validarDuracaoPlaylistHls(
+                textoPlaylist = textoPlaylist,
+                duracaoMinimaSegundos = duracaoMinimaSegundos,
+                duracaoMaximaSegundos = duracaoMaximaSegundos
+              )
+              if (motivoDur != null) {
+                return@use ResultadoVerificacao.Invalida(motivoDur)
+              }
+              if (verificarSegmentoHls) {
+                val seg = primeiroSegmentoHls(textoPlaylist)
+                if (seg != null) {
+                  val urlSeg = r.request.url.resolve(seg)?.toString() ?: seg
+                  val erroSeg = verificarDisponibilidadeSegmento(urlSeg, referer, userAgent, cookie)
+                  if (erroSeg != null) {
+                    return@use ResultadoVerificacao.Invalida(erroSeg)
+                  }
                 }
               }
             }
-          } else if (verificarSegmentoHls) {
-            val seg = primeiroSegmentoHls(textoPlaylist)
-            if (seg != null) {
-              val urlSeg = r.request.url.resolve(seg)?.toString() ?: seg
-              val erroSeg = verificarDisponibilidadeSegmento(urlSeg, referer, userAgent)
-              if (erroSeg != null) {
-                return@use ResultadoVerificacao.Invalida(erroSeg)
+          } else {
+            val motivoDur = validarDuracaoPlaylistHls(
+              textoPlaylist = textoPlaylist,
+              duracaoMinimaSegundos = duracaoMinimaSegundos,
+              duracaoMaximaSegundos = duracaoMaximaSegundos
+            )
+            if (motivoDur != null) {
+              return@use ResultadoVerificacao.Invalida(motivoDur)
+            }
+            if (verificarSegmentoHls) {
+              val seg = primeiroSegmentoHls(textoPlaylist)
+              if (seg != null) {
+                val urlSeg = r.request.url.resolve(seg)?.toString() ?: seg
+                val erroSeg = verificarDisponibilidadeSegmento(urlSeg, referer, userAgent, cookie)
+                if (erroSeg != null) {
+                  return@use ResultadoVerificacao.Invalida(erroSeg)
+                }
               }
             }
           }
@@ -687,6 +903,8 @@ object Fontes {
             inicio.startsWith("<html", ignoreCase = true) ||
             inicio.startsWith("<head", ignoreCase = true) ||
             inicio.startsWith("<body", ignoreCase = true) ||
+            inicio.startsWith("<?xml", ignoreCase = true) ||
+            inicio.startsWith("<mpd", ignoreCase = true) ||
             inicio.startsWith("{") ||
             inicio.startsWith("[")
 
@@ -707,6 +925,23 @@ object Fontes {
           return@use ResultadoVerificacao.Invalida("playlist HLS sem cabecalho #EXTM3U")
         }
 
+        if ((duracaoMinimaSegundos > 0 || duracaoMaximaSegundos > 0) && ehVideoBinario) {
+          val bytesCabecalho = runCatching { r.peekBody(65_536L).bytes() }.getOrNull()
+          val durMp4 = bytesCabecalho?.let { extrairDuracaoMp4Segundos(it) }
+          if (durMp4 != null && durMp4 > 0.0) {
+            if (duracaoMinimaSegundos > 0 && durMp4 < duracaoMinimaSegundos.toDouble()) {
+              return@use ResultadoVerificacao.Invalida(
+                "trailer ou video curto (${durMp4.toInt()}s < ${duracaoMinimaSegundos}s)"
+              )
+            }
+            if (duracaoMaximaSegundos > 0 && durMp4 >= duracaoMaximaSegundos.toDouble()) {
+              return@use ResultadoVerificacao.Invalida(
+                "video invalido ou decoy (${durMp4.toInt()}s >= ${duracaoMaximaSegundos}s)"
+              )
+            }
+          }
+        }
+
         ResultadoVerificacao.Valida(
           urlFinal = finalUrl,
           referer = referer,
@@ -719,22 +954,91 @@ object Fontes {
     }
   }
 
+  internal fun validarDuracaoPlaylistHls(
+    textoPlaylist: String,
+    duracaoMinimaSegundos: Int,
+    duracaoMaximaSegundos: Int
+  ): String? {
+    val durSeg = calcularDuracaoPlaylistHlsSegundos(textoPlaylist)
+    if (durSeg <= 0.0) return null
+    if (duracaoMaximaSegundos > 0 && durSeg >= duracaoMaximaSegundos.toDouble()) {
+      return "playlist invalida ou decoy (${durSeg.toInt()}s >= ${duracaoMaximaSegundos}s)"
+    }
+    if (duracaoMinimaSegundos > 0 && ehPlaylistVodCompleta(textoPlaylist) && durSeg < duracaoMinimaSegundos.toDouble()) {
+      return "trailer ou video curto (${durSeg.toInt()}s < ${duracaoMinimaSegundos}s)"
+    }
+    return null
+  }
+
+  suspend fun verificarComFallbackReferer(
+    url: String,
+    referersTentativa: List<String?>,
+    userAgent: String? = null,
+    cookie: String? = null,
+    verificarSegmentoHls: Boolean = true,
+    duracaoMinimaSegundos: Int = 0,
+    duracaoMaximaSegundos: Int = 0
+  ): ResultadoVerificacao {
+    val distintos = referersTentativa.distinct()
+    var ultimoResultado: ResultadoVerificacao = ResultadoVerificacao.Invalida("sem resposta")
+    for (ref in distintos) {
+      val res = verificar(
+        url = url,
+        referer = ref,
+        userAgent = userAgent,
+        cookie = cookie,
+        verificarSegmentoHls = verificarSegmentoHls,
+        permitirFallbackUa = true,
+        duracaoMinimaSegundos = duracaoMinimaSegundos,
+        duracaoMaximaSegundos = duracaoMaximaSegundos
+      )
+      if (res is ResultadoVerificacao.Valida) return res
+      ultimoResultado = res
+    }
+    return ultimoResultado
+  }
+
   private fun verificarDisponibilidadeSegmento(
     urlSegmento: String,
     referer: String?,
-    userAgent: String?
-  ): String? = try {
-    val b = Request.Builder().url(urlSegmento)
-    Http.cabecalhosVideo(referer, userAgent).forEach { (k, v) -> b.header(k, v) }
-    Http.clienteSonda.newCall(b.build()).execute().use { r ->
-      if (!r.isSuccessful) {
-        "segmento HLS respondeu HTTP ${r.code}"
-      } else {
-        null
+    userAgent: String?,
+    cookie: String? = null
+  ): String? {
+    fun testarComRange(usarRange: Boolean): Int {
+      val b = Request.Builder().url(urlSegmento)
+      Http.cabecalhosVideo(referer, userAgent, cookie).forEach { (k, v) -> b.header(k, v) }
+      if (usarRange) b.header("Range", "bytes=0-1023")
+      return Http.clienteSonda.newCall(b.build()).execute().use { r ->
+        if (!r.isSuccessful) return@use -r.code
+        val ct = r.header("Content-Type")?.lowercase().orEmpty()
+        if (ct.startsWith("text/") || ct.contains("html") || ct.contains("json") || ct.contains("xml")) {
+          return@use -999
+        }
+        val amostra = runCatching { r.peekBody(64).bytes() }.getOrNull() ?: ByteArray(0)
+        if (amostra.isEmpty()) return@use -998
+        val prefixo = String(amostra, Charsets.UTF_8).trimStart().lowercase()
+        if (prefixo.startsWith("<html") || prefixo.startsWith("<!doctype") || prefixo.startsWith("{\"error\"")) {
+          return@use -999
+        }
+        r.code
       }
     }
-  } catch (e: Exception) {
-    e.message ?: "falha ao acessar segmento HLS"
+
+    return try {
+      var code = testarComRange(usarRange = true)
+      if (code == -400 || code == -405 || code == -416) {
+        code = testarComRange(usarRange = false)
+      }
+      when {
+        code in 200..299 -> null
+        code == -999 -> "segmento HLS respondeu texto/erro"
+        code == -998 -> "segmento HLS vazio"
+        code < 0 -> "segmento HLS respondeu HTTP ${-code}"
+        else -> "segmento HLS respondeu HTTP $code"
+      }
+    } catch (e: Exception) {
+      e.message ?: "falha ao acessar segmento HLS"
+    }
   }
 
   private val HLS_MEDIA_LANG = Regex("""LANGUAGE="([^"]+)"""")
@@ -816,5 +1120,60 @@ object Fontes {
       return true // MPEG-TS
     }
     return false
+  }
+
+  private val HLS_EXTINF_DURACAO = Regex("""#EXTINF:\s*([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
+
+  internal fun ehPlaylistVodCompleta(playlist: String): Boolean =
+    playlist.contains("#EXT-X-ENDLIST", ignoreCase = true)
+
+  internal fun calcularDuracaoPlaylistHlsSegundos(playlist: String): Double {
+    var total = 0.0
+    HLS_EXTINF_DURACAO.findAll(playlist).forEach { m ->
+      val d = m.groupValues.getOrNull(1)?.toDoubleOrNull()
+      if (d != null && d > 0.0) total += d
+    }
+    return total
+  }
+
+  private fun lerUint32BE(bytes: ByteArray, offset: Int): Long {
+    if (offset < 0 || offset + 4 > bytes.size) return 0L
+    return ((bytes[offset].toLong() and 0xFFL) shl 24) or
+      ((bytes[offset + 1].toLong() and 0xFFL) shl 16) or
+      ((bytes[offset + 2].toLong() and 0xFFL) shl 8) or
+      (bytes[offset + 3].toLong() and 0xFFL)
+  }
+
+  private fun lerUint64BE(bytes: ByteArray, offset: Int): Long {
+    if (offset < 0 || offset + 8 > bytes.size) return 0L
+    var v = 0L
+    for (k in 0 until 8) {
+      v = (v shl 8) or (bytes[offset + k].toLong() and 0xFFL)
+    }
+    return v
+  }
+
+  internal fun extrairDuracaoMp4Segundos(bytes: ByteArray): Double? {
+    if (bytes.size < 40) return null
+    for (i in 4..(bytes.size - 36)) {
+      if (bytes[i] == 'm'.code.toByte() &&
+        bytes[i + 1] == 'v'.code.toByte() &&
+        bytes[i + 2] == 'h'.code.toByte() &&
+        bytes[i + 3] == 'd'.code.toByte()
+      ) {
+        val boxSize = lerUint32BE(bytes, i - 4)
+        val version = bytes[i + 4].toInt() and 0xFF
+        if (version == 0 && (boxSize == 108L || boxSize == 104L) && i + 24 <= bytes.size) {
+          val timescale = lerUint32BE(bytes, i + 16)
+          val duration = lerUint32BE(bytes, i + 20)
+          if (timescale > 0L && duration > 0L) return duration.toDouble() / timescale.toDouble()
+        } else if (version == 1 && (boxSize == 120L || boxSize == 116L) && i + 36 <= bytes.size) {
+          val timescale = lerUint32BE(bytes, i + 24)
+          val duration = lerUint64BE(bytes, i + 28)
+          if (timescale > 0L && duration > 0L) return duration.toDouble() / timescale.toDouble()
+        }
+      }
+    }
+    return null
   }
 }

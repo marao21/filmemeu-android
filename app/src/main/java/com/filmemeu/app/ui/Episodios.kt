@@ -81,6 +81,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.filmemeu.app.data.Episodio
 import com.filmemeu.app.data.Guardados
 import com.filmemeu.app.data.Item
@@ -88,8 +89,11 @@ import com.filmemeu.app.data.Temporada
 import com.filmemeu.app.data.Tipo
 import com.filmemeu.app.data.Tmdb
 import com.filmemeu.app.data.TrailerInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Tela "Episodios e mais" estilo Netflix na TV:
@@ -120,7 +124,7 @@ fun TelaEpisodios(
     if (temporadas.isNotEmpty()) temporadas else listOf(Temporada(1, "Temporada 1", 1))
   }
 
-  var temporadaSelecionada by remember(item.id, temporadaInicial) {
+  var temporadaSelecionada by remember(item.id) {
     mutableIntStateOf(
       temporadasValidas.firstOrNull { it.numero == temporadaInicial }?.numero
         ?: temporadasValidas.first().numero
@@ -128,20 +132,29 @@ fun TelaEpisodios(
   }
 
   val cacheEpisodios = remember(item.id) { mutableStateMapOf<Int, List<Episodio>>() }
-  var carregandoEps by remember(item.id) { mutableStateOf(false) }
+  var temporadaCarregando by remember(item.id) { mutableStateOf<Int?>(null) }
+  var jaDisparouCargaInicial by remember(item.id) { mutableStateOf(false) }
   var trailers by remember(item.id) { mutableStateOf<List<TrailerInfo>>(emptyList()) }
   var trailerAtivo by remember(item.id) { mutableStateOf<TrailerInfo?>(null) }
   var indiceTrailerRetorno by remember(item.id) { mutableIntStateOf(-1) }
   var episodiosTemFoco by remember { mutableStateOf(false) }
+  var jobFoco by remember(item.id) { mutableStateOf<Job?>(null) }
+
+  // Snapshot unico do progresso em memoria (zero parsing de JSON por cartao no scroll da TV Box).
+  val resumoSerie = remember(item.tipo, item.id, recarregarVersao) {
+    Guardados.lerResumoSerie(ctx, item.tipo, item.id)
+  }
 
   BackHandler(enabled = trailerAtivo == null) { aoVoltar() }
 
   val estadoListaEps = rememberLazyListState()
+  val estadoListaTemps = rememberLazyListState()
   val focosTemporadas = remember(temporadasValidas) {
     List(temporadasValidas.size) { FocusRequester() }
   }
 
   val listaEpisodios = cacheEpisodios[temporadaSelecionada] ?: emptyList()
+  val carregandoEps = temporadaCarregando == temporadaSelecionada && listaEpisodios.isEmpty()
   val focosEpisodios = remember(temporadaSelecionada, listaEpisodios.size) {
     List(listaEpisodios.size) { FocusRequester() }
   }
@@ -150,55 +163,92 @@ fun TelaEpisodios(
   }
   var jaFocouInicial by remember(item.id) { mutableStateOf(false) }
 
-  // Busca de 1 a 2 trailers (priorizando portugues) para exibir ao final dos episodios.
+  DisposableEffect(item.id) {
+    onDispose {
+      jobFoco?.cancel()
+      jobFoco = null
+    }
+  }
+
+  // Busca de 1 a 2 trailers (priorizando portugues) com timeout curto para nao segurar rede na TV Box.
   LaunchedEffect(item.id) {
     trailers = try {
-      Tmdb.trailers(item.tipo, item.id, limite = 2)
+      withTimeoutOrNull(10_000L) {
+        Tmdb.trailers(item.tipo, item.id, limite = 2)
+      } ?: emptyList()
+    } catch (e: CancellationException) {
+      throw e
     } catch (_: Exception) {
       emptyList()
     }
   }
 
-  // Carrega os episodios reais da temporada selecionada no TMDB (com fallback numerado).
+  // Carrega os episodios reais da temporada selecionada com debounce na navegacao rapida por D-pad.
   LaunchedEffect(item.id, temporadaSelecionada) {
-    if (cacheEpisodios.containsKey(temporadaSelecionada)) return@LaunchedEffect
-    carregandoEps = true
-    val buscados = try {
-      Tmdb.episodios(item.id, temporadaSelecionada)
-    } catch (_: Exception) {
-      emptyList()
+    val tempAlvo = temporadaSelecionada
+    if (cacheEpisodios.containsKey(tempAlvo)) {
+      if (temporadaCarregando == tempAlvo) temporadaCarregando = null
+      return@LaunchedEffect
     }
-    cacheEpisodios[temporadaSelecionada] = if (buscados.isNotEmpty()) {
-      buscados
+    if (jaDisparouCargaInicial) {
+      delay(if (ehTv) 220L else 80L)
     } else {
-      val qtd = temporadasValidas.firstOrNull { it.numero == temporadaSelecionada }?.episodios ?: 1
-      (1..qtd).map { num ->
-        Episodio(
-          numero = num,
-          temporada = temporadaSelecionada,
-          nome = "Episódio $num",
-          sinopse = "",
-          miniatura = item.fundo ?: item.cartaz,
-          duracaoMin = null
-        )
+      jaDisparouCargaInicial = true
+    }
+    if (cacheEpisodios.containsKey(tempAlvo)) return@LaunchedEffect
+
+    temporadaCarregando = tempAlvo
+    try {
+      val buscados = try {
+        withTimeoutOrNull(12_000L) {
+          Tmdb.episodios(item.id, tempAlvo)
+        } ?: emptyList()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        emptyList()
+      }
+      if (tempAlvo == temporadaSelecionada) {
+        cacheEpisodios[tempAlvo] = if (buscados.isNotEmpty()) {
+          buscados
+        } else {
+          val qtd = (temporadasValidas.firstOrNull { it.numero == tempAlvo }?.episodios ?: 1).coerceAtLeast(1)
+          (1..qtd).map { num ->
+            Episodio(
+              numero = num,
+              temporada = tempAlvo,
+              nome = "Episódio $num",
+              sinopse = "",
+              miniatura = item.fundo ?: item.cartaz,
+              duracaoMin = null
+            )
+          }
+        }
+      }
+    } finally {
+      if (temporadaCarregando == tempAlvo) {
+        temporadaCarregando = null
       }
     }
-    carregandoEps = false
   }
 
   // Ao abrir "Episodios e mais", rola para o episodio atual e foca apenas na TV Box.
   LaunchedEffect(listaEpisodios.size, temporadaSelecionada) {
     if (!jaFocouInicial && listaEpisodios.isNotEmpty()) {
       jaFocouInicial = true
-      val idxAlvo = listaEpisodios
-        .indexOfFirst { it.temporada == temporadaInicial && it.numero == episodioInicial }
-        .takeIf { it >= 0 } ?: 0
-      estadoListaEps.scrollToItem(idxAlvo)
+      val idxAlvo = if (temporadaSelecionada == temporadaInicial) {
+        listaEpisodios
+          .indexOfFirst { it.temporada == temporadaInicial && it.numero == episodioInicial }
+          .takeIf { it >= 0 } ?: 0
+      } else {
+        0
+      }
+      runCatching { estadoListaEps.scrollToItem(idxAlvo) }
       if (!ehTv) return@LaunchedEffect
       runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
       var focou = false
-      repeat(6) {
-        if (!focou) {
+      repeat(5) {
+        if (!focou && idxAlvo in focosEpisodios.indices) {
           delay(28)
           focou = runCatching { focosEpisodios[idxAlvo].requestFocus(); true }.getOrDefault(false)
         }
@@ -208,20 +258,43 @@ fun TelaEpisodios(
 
   fun focarTemporadaAtual() {
     val idx = temporadasValidas.indexOfFirst { it.numero == temporadaSelecionada }.coerceAtLeast(0)
-    runCatching { focosTemporadas[idx].requestFocus() }
+    if (idx !in focosTemporadas.indices) return
+    jobFoco?.cancel()
+    jobFoco = escopo.launch {
+      if (!retrato) {
+        runCatching { estadoListaTemps.scrollToItem(idx) }
+      }
+      var focou = false
+      repeat(4) {
+        if (!focou && idx in focosTemporadas.indices) {
+          focou = runCatching { focosTemporadas[idx].requestFocus(); true }.getOrDefault(false)
+          if (!focou) delay(24)
+        }
+      }
+    }
   }
 
-  fun focarPrimeiroEpisodio() {
+  fun focarPrimeiroEpisodio(preferirEpisodioInicial: Boolean = false) {
     if (focosEpisodios.isEmpty()) return
-    escopo.launch {
-      val idx = listaEpisodios
+    val tempSnapshot = temporadaSelecionada
+    val focosSnapshot = focosEpisodios
+    val epsSnapshot = listaEpisodios
+    val idx = if (preferirEpisodioInicial && tempSnapshot == temporadaInicial) {
+      epsSnapshot
         .indexOfFirst { it.temporada == temporadaInicial && it.numero == episodioInicial }
         .takeIf { it >= 0 } ?: 0
-      estadoListaEps.animateScrollToItem(idx)
+    } else {
+      0
+    }
+    if (idx !in focosSnapshot.indices) return
+    jobFoco?.cancel()
+    jobFoco = escopo.launch {
+      if (temporadaSelecionada != tempSnapshot) return@launch
+      runCatching { estadoListaEps.scrollToItem(idx) }
       var focou = false
-      repeat(5) {
-        if (!focou) {
-          focou = runCatching { focosEpisodios[idx].requestFocus(); true }.getOrDefault(false)
+      repeat(4) {
+        if (!focou && temporadaSelecionada == tempSnapshot && idx in focosSnapshot.indices) {
+          focou = runCatching { focosSnapshot[idx].requestFocus(); true }.getOrDefault(false)
           if (!focou) delay(24)
         }
       }
@@ -232,7 +305,7 @@ fun TelaEpisodios(
     aoRegistrarRecuperarFoco {
       if (trailerAtivo != null) return@aoRegistrarRecuperarFoco
       if (focosEpisodios.isNotEmpty()) {
-        focarPrimeiroEpisodio()
+        focarPrimeiroEpisodio(preferirEpisodioInicial = temporadaSelecionada == temporadaInicial)
       } else {
         focarTemporadaAtual()
       }
@@ -255,7 +328,7 @@ fun TelaEpisodios(
         ) {
           runCatching { inputMode.requestInputMode(InputMode.Keyboard) }
           if (focosEpisodios.isNotEmpty()) {
-            focarPrimeiroEpisodio()
+            focarPrimeiroEpisodio(preferirEpisodioInicial = temporadaSelecionada == temporadaInicial)
           } else {
             focarTemporadaAtual()
           }
@@ -265,10 +338,17 @@ fun TelaEpisodios(
         }
       }
   ) {
-    // Fundo sutil desfocado/escurecido com a arte da serie, mantendo alta legibilidade.
+    // Fundo sutil com tamanho reduzido para poupar memoria e evitar travamentos na TV Box.
     if (item.fundo != null) {
+      val reqFundo = remember(item.fundo) {
+        ImageRequest.Builder(ctx)
+          .data(item.fundo)
+          .size(640, 360)
+          .crossfade(false)
+          .build()
+      }
       AsyncImage(
-        model = item.fundo,
+        model = reqFundo,
         contentDescription = null,
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Crop,
@@ -356,8 +436,8 @@ fun TelaEpisodios(
                 listaEpisodios,
                 key = { _, ep -> "${ep.temporada}_${ep.numero}" }
               ) { idx, ep ->
-                val progresso = remember(recarregarVersao, ep.temporada, ep.numero) {
-                  Guardados.progressoEpisodio(ctx, item.tipo, item.id, ep.temporada, ep.numero)
+                val progresso = remember(resumoSerie, ep.temporada, ep.numero) {
+                  resumoSerie.progressoDe(ep.temporada, ep.numero)
                 }
                 CartaoEpisodioNetflix(
                   episodio = ep,
@@ -370,7 +450,7 @@ fun TelaEpisodios(
                     Modifier
                   }
                 ) {
-                  val pos = Guardados.posicaoDe(ctx, item.tipo, item.id, ep.temporada, ep.numero)
+                  val pos = resumoSerie.posicaoDe(ep.temporada, ep.numero)
                   aoEscolherEpisodio(ep.temporada, ep.numero, pos)
                 }
               }
@@ -471,13 +551,14 @@ fun TelaEpisodios(
         Spacer(Modifier.height(if (compacto) 14.dp else 22.dp))
 
         LazyColumn(
+          state = estadoListaTemps,
           verticalArrangement = Arrangement.spacedBy(if (compacto) 6.dp else 8.dp),
           contentPadding = PaddingValues(bottom = 16.dp),
           modifier = Modifier
             .weight(1f)
             .onPreviewKeyEvent { evento ->
               if (evento.type == KeyEventType.KeyDown && evento.key == Key.DirectionRight) {
-                focarPrimeiroEpisodio()
+                focarPrimeiroEpisodio(preferirEpisodioInicial = temporadaSelecionada == temporadaInicial)
                 true
               } else {
                 false
@@ -498,13 +579,18 @@ fun TelaEpisodios(
               modifier = Modifier.focusRequester(focosTemporadas[idx]),
               aoFocar = {
                 if (temporadaSelecionada != t.numero) {
+                  jobFoco?.cancel()
                   temporadaSelecionada = t.numero
-                  escopo.launch { estadoListaEps.scrollToItem(0) }
+                  escopo.launch { runCatching { estadoListaEps.scrollToItem(0) } }
                 }
               },
               aoClicar = {
+                val mudou = temporadaSelecionada != t.numero
                 temporadaSelecionada = t.numero
-                focarPrimeiroEpisodio()
+                if (mudou) {
+                  escopo.launch { runCatching { estadoListaEps.scrollToItem(0) } }
+                }
+                focarPrimeiroEpisodio(preferirEpisodioInicial = !mudou && t.numero == temporadaInicial)
               }
             )
           }
@@ -541,8 +627,8 @@ fun TelaEpisodios(
               listaEpisodios,
               key = { _, ep -> "${ep.temporada}_${ep.numero}" }
             ) { idx, ep ->
-              val progresso = remember(recarregarVersao, ep.temporada, ep.numero) {
-                Guardados.progressoEpisodio(ctx, item.tipo, item.id, ep.temporada, ep.numero)
+              val progresso = remember(resumoSerie, ep.temporada, ep.numero) {
+                resumoSerie.progressoDe(ep.temporada, ep.numero)
               }
               CartaoEpisodioNetflix(
                 episodio = ep,
@@ -555,7 +641,7 @@ fun TelaEpisodios(
                   Modifier
                 }
               ) {
-                val pos = Guardados.posicaoDe(ctx, item.tipo, item.id, ep.temporada, ep.numero)
+                val pos = resumoSerie.posicaoDe(ep.temporada, ep.numero)
                 aoEscolherEpisodio(ep.temporada, ep.numero, pos)
               }
             }
@@ -725,8 +811,19 @@ private fun CartaoEpisodioNetflix(
           shape = formaThumb
         )
     ) {
+      val ctxThumb = LocalContext.current
+      val urlThumb = episodio.miniatura ?: imagemFallback
+      val reqThumb = remember(urlThumb, compacto) {
+        urlThumb?.let {
+          ImageRequest.Builder(ctxThumb)
+            .data(it)
+            .size(if (compacto) 320 else 428, if (compacto) 180 else 240)
+            .crossfade(false)
+            .build()
+        }
+      }
       AsyncImage(
-        model = episodio.miniatura ?: imagemFallback,
+        model = reqThumb,
         contentDescription = episodio.nome,
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Crop
@@ -908,17 +1005,32 @@ private fun CartaoTrailerEpisodios(
           shape = formaThumb
         )
     ) {
+      val ctxThumbTrailer = LocalContext.current
       if (imagemFallback != null) {
+        val reqFallback = remember(imagemFallback, compacto) {
+          ImageRequest.Builder(ctxThumbTrailer)
+            .data(imagemFallback)
+            .size(if (compacto) 320 else 428, if (compacto) 180 else 240)
+            .crossfade(false)
+            .build()
+        }
         AsyncImage(
-          model = imagemFallback,
+          model = reqFallback,
           contentDescription = null,
           modifier = Modifier.fillMaxSize(),
           contentScale = ContentScale.Crop,
           alpha = 0.35f
         )
       }
+      val reqTrailer = remember(thumbUrl, compacto) {
+        ImageRequest.Builder(ctxThumbTrailer)
+          .data(thumbUrl)
+          .size(if (compacto) 320 else 428, if (compacto) 180 else 240)
+          .crossfade(false)
+          .build()
+      }
       AsyncImage(
-        model = thumbUrl,
+        model = reqTrailer,
         contentDescription = trailer.titulo,
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Crop
